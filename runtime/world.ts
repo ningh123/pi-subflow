@@ -44,9 +44,9 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 /** The longest delay `setTimeout` accepts. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** How long a stopped command may take to honor SIGTERM before it is killed. */
-const KILL_GRACE_MS = 5000;
+export const KILL_GRACE_MS = 5000;
 /** How much longer a command that survived SIGKILL may hold its caller: it cannot be stopped, but the caller must not hang. */
-const KILL_FALLBACK_MS = 5000;
+export const KILL_FALLBACK_MS = 5000;
 /**
  * How often, and for how long, the process group of a stopped command is watched once the command itself has
  * ended. A process that has ended stays in its group until its parent has waited for it, so a group looks inhabited

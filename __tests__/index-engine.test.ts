@@ -2313,13 +2313,29 @@ describe("what the engine counts and lists of the project", () => {
 });
 
 describe("a record of a run that cannot be written", () => {
-	/** Makes every write of the record of a run fail from now on: a directory stands where `run.json` is, and no file is renamed over a directory. */
+	/**
+	 * Makes every write of the record of a run fail from now on: a directory stands where `run.json`
+	 * is, and no file is renamed over a directory. A write of the engine may land in the window
+	 * between the removal and the making of the directory; the record it wrote there is removed and
+	 * the making tried again, until one stands. The writes of a run come at the most once per
+	 * 100 ms, and a run whose ask stays writes only a few, so two seconds of tries outlast every
+	 * burst of them; past that the helper fails the test instead of hanging.
+	 */
 	async function unwritable(made: World, runId: string): Promise<string> {
 		const path = join(runsDirectoryOf(made), runId, "run.json");
 		await untilThat(() => existsSync(path), "the record of the run to be made");
-		await rm(path);
-		await mkdir(path, { recursive: true });
-		return path;
+		const deadline = Date.now() + 2_000;
+		for (;;) {
+			await rm(path);
+			try {
+				await mkdir(path, { recursive: true });
+				return path;
+			} catch (error) {
+				// A record written again in the window is removed by the next try; anything else is not
+				// the race this helper knows, and is thrown as it is.
+				if (Date.now() > deadline || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		}
 	}
 
 	/** Starts a run whose ask stays, makes its record unwritable, and waits until the runner has its ask. */

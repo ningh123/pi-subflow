@@ -587,6 +587,9 @@ describe("a transient provider error", () => {
 		const b = await startRun(narrow, { settings, session: a.session });
 		b.runner.onAsk = () => undefined;
 		await b.runner.started(1);
+		// The first ask took the only slot as it started; the second takes its place in the pool a turn later,
+		// so the test waits for that instead of racing it.
+		await until(() => a.session.slots.pending() === 1, "the second ask of that run to wait for the slot");
 		assert.equal(
 			b.runner.requests.length,
 			1,

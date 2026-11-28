@@ -66,6 +66,8 @@ import {
 	gitStatus,
 	globFiles,
 	grepFiles,
+	KILL_FALLBACK_MS,
+	KILL_GRACE_MS,
 	type RunCommandOptions,
 	readFileIn,
 	runCommand,
@@ -710,6 +712,14 @@ const DROPPED: Attempt = { kind: "dropped" };
 
 /** How often the record is persisted and the listeners are told, at the most. */
 const COALESCE_MS = 100;
+
+/**
+ * How much longer than the grace periods of a stopped command a settle waits for the commands in
+ * flight: what is left of a group is polled, and a loaded event loop lands the timers late, so the
+ * bound of the wait is the grace and its escalation plus this much. A promise that outlives its
+ * child all the same must not hold the settle past it.
+ */
+const COMMAND_SETTLE_MARGIN_MS = 2_000;
 
 /** The longest label of a step. */
 const MAX_LABEL_LENGTH = 200;
@@ -1674,10 +1684,27 @@ export class RunDriver {
 		this.quietTimer = undefined;
 		this.flushTimer = undefined;
 		this.activity.abort(new Error("The run ended"));
-		// Every command in flight is being ended through the signal: its death is part of the settle.
-		// The waits are bounded, by the grace period and its escalation at the longest, and a command
-		// that ended on its own is over already, so this never holds a settle that has nothing to wait for.
-		await Promise.allSettled([...this.runningCommands]);
+		// Every command in flight is being ended through the signal: its death is part of the settle,
+		// and a command that ended on its own is over already, so this never holds a settle that has
+		// nothing to wait for. A stopped command settles at the latest when its escalation to SIGKILL
+		// has had its time, so the waits are bounded by that grace and its escalation; the margin on
+		// top of it is for the polling of what is left of a group and for a loaded event loop. A
+		// command promise that outlives its child all the same, as one whose streams a grandchild the
+		// command left behind still holds open can, must not hold the settle past the bound: past it
+		// the settle proceeds regardless, as it did before the wait was added.
+		let cap: NodeJS.Timeout | undefined;
+		try {
+			await Promise.race([
+				Promise.allSettled([...this.runningCommands]),
+				new Promise<void>((resolve) => {
+					cap = setTimeout(resolve, KILL_GRACE_MS + KILL_FALLBACK_MS + COMMAND_SETTLE_MARGIN_MS);
+					// The grace periods it bounds are real time, not the clock of the run, so this is too.
+					cap.unref();
+				}),
+			]);
+		} finally {
+			clearTimeout(cap);
+		}
 		// The run ended when the driver ended it, or now, when the script did: from here its clock stands still.
 		const now = this.clock();
 		this.ended = now;
