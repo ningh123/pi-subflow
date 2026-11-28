@@ -6,6 +6,25 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-29
+
+Fixes found by the release CI on Linux.
+
+### Fixed
+
+- Stopping a run now waits for its in-flight commands to be over, bounded by the kill grace and
+  its escalation, so nothing the script started outlives a stop that reports the run ended. A stop
+  used to resolve while a command had only been signalled, and a loaded machine could see its
+  process still alive behind an ended run.
+- The transcript of a subagent's session starts whole when the session file it pinned is found
+  gone. A filesystem that hands a deleted file's inode back to a file recreated under the same
+  name made the read grow the new file from where the old one stopped, returning stale messages.
+- The tests hold on fast and slow runners alike: the git log test accepts the `Z`-suffixed UTC
+  dates git writes from 2.45 on, the regex-worker deadline test allows a coarse timer clock its
+  few milliseconds, the driver-limits test waits for an ask to reach the pending pool instead of
+  racing it, and the unwritable-record helper retries when the engine's coalesced record write
+  lands between its `rm` and its `mkdir`.
+
 ## [0.1.0] - 2026-11-28
 
 First release.
