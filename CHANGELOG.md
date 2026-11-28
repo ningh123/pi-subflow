@@ -1,0 +1,73 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-28
+
+First release.
+
+### Added
+
+- Subagents for pi, started by pi-subflow as `pi` child processes: one per ask, a persisted
+  conversation per named subagent, an explicit tool allowlist, no MCP and no discovered extensions
+  unless asked for, and up to three questions per ask that reach the main agent. A subagent runs on
+  the model of the session unless the script persona or an agent definition names one; the
+  `subagentModel` setting is the only global override, and no tool takes a model parameter, so the
+  model that calls one cannot spend your balance on a model you did not choose.
+- `workflow`: a run from a TypeScript script compiled against a facade — typed asks, named phases,
+  commands, reads, reports, six kinds of artifacts, holes filled while the run goes on, and
+  channels — with a plan the user approves before anything starts.
+- `workflow_delegate`: one or more tasks with no script, in parallel or serial, with an agent
+  definition, a persona, MCP, a git worktree of its own, a working directory, a time limit, a
+  report file, a schema for the answer, or a copy of the conversation that issued the task
+  (`context: "fork"`). A failed task errors the run and names it; the answers of the tasks that
+  succeeded still come.
+- `workflow_run`, `workflow_steer`, and `workflow_reply`: look at a run, wait for it with a bound,
+  stop, pause, and resume it, steer a subagent, answer its questions, and fill holes.
+- Recorded runs: every ask, command, read, and answer is journaled as it happens. A stopped run
+  resumes without repeating finished work, an amended run imports the finished work of the one it
+  replaces, a run interrupted by a restart is offered at the next session start, and replaying a
+  long run does not slow down with its length.
+- Budgets that hold: `timeout_ms` bounds the wall-clock time of a whole ask, retries included, with
+  time spent paused not counted; `max_tool_calls` counts the calls of every attempt of an ask
+  together; `max_cost` caps what a run may spend.
+- Agent definition files in `.pi/agents/` of a project and `agents/` of the agent directory, with
+  `/agent list` and `/agent show`.
+- Authoring agent definitions in the terminal: `/agent create`, `/agent edit`, `/agent remove`,
+  `/agent cancel`, `/agent disable`, and `/agent enable`, with a temporary `workflow_agent` tool
+  that drafts and validates a file, a review screen, and up to three test runs per authoring. The
+  user alone saves the file, and the save writes exactly the text the review showed.
+- The terminal: a live panel above the editor, the `/subflow` monitor with a subagent's transcript,
+  cards in the transcript, and `/subflow doctor`. Notices and cards cap what they show, so a long
+  report cannot flood the transcript, and the monitor re-reads a transcript only when it changed.
+- `/subflow doctor`: checks the `pi` child, the sandbox, the compiler, git, the storage directory,
+  and the stored runs of the project, warns about settings it could not read and agent definitions
+  it cannot use, and names the fix for whatever does not. It also names each stored run directory
+  whose record cannot be read — a `run.json` truncated by power loss, for example — with its fix.
+  The check touches nothing.
+- `/goal <goal text>`: goal mode. A run is synthesized from the goal and started like any other,
+  with the plan approved first: a planner writes tasks and objectively checkable acceptance
+  criteria, a worker carries the tasks out, a verifier checks every criterion against the
+  workspace, and a bounded fix-then-reverify loop runs between them (`subflow.goalMaxRounds`, 3 by
+  default). The verdict table is kept as the primary goal-report artifact; criteria that still fail
+  after the last round end the run with `AcceptanceFailed`, which names them — never a silent pass.
+- An integration surface for other extensions on pi's event bus: `pi-subflow:*` events and RPC
+  methods, and a usage ledger. A new run asked for over RPC needs the same approval as one started
+  by the model.
+- Workspace safety: `files.read`, `files.grep`, `files.glob`, the path argument of `git diff`, and
+  artifact publish sources never follow a symbolic link out of the workspace, and `files.grep`
+  tests the script's pattern in a worker with a deadline, so a pathological pattern fails the
+  search instead of freezing the session.
+- The TypeScript compiler loads the first time something needs it — a run, a hole fill, or a
+  snippet to compile — so sessions open about 140 ms faster and only pay the module load when they
+  compile.
+
+### Docs
+
+- The README documents the user-facing behavior and the events table. The behavior of each module
+  is documented in its JSDoc and pinned by the tests in `__tests__/`; the terminal mockups live
+  with the display test in `__tests__/fixtures/display-mockups.md`.

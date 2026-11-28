@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The declared engines floor (>= 22.19.0) plus the active LTS.
+        node: [22.19.0, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: Keep source free of documentation references
+        # The design documents were folded into JSDoc and the tests. A comment
+        # that points at a section number of a document nobody can open is
+        # worse than no comment; fail the build before one comes back.
+        run: |
+          code=0
+          grep -rnE "design section|display-design|agent-creation-proposal|docs/design\\.md|docs/display-design\\.md|contract K[0-9]+|K[0-9]+\\)|design [0-9]+" \
+            --include='*.ts' --exclude-dir=node_modules --exclude-dir=.git . || code=$?
+          if [ "$code" -eq 0 ]; then
+            echo "::error::Source must not point at documentation by section number." >&2
+            exit 1
+          fi
+          if [ "$code" -ne 1 ]; then
+            exit "$code"
+          fi
+      - run: npm test
+      - name: Assert the packaged files cover the extension entry points
+        # npm pack --dry-run always exits 0, so the file list has to be
+        # asserted explicitly: a "files" whitelist that misses a module ships
+        # a package that installs clean and crashes on load, with every check
+        # above still green. Assert the entry points, the module directories,
+        # and that no test/demo/config leaks into the tarball, without pinning
+        # an exact list that every new source file would have to update.
+        run: |
+          npm pack --dry-run --json | node -e '
+            const required = ["README.md", "LICENSE", "package.json", "CHANGELOG.md", "index.ts", "types.ts", "settings.ts", "facade.d.ts", "notify.ts", "tools.ts", "command.ts", "agent-command.ts", "agent-authoring.ts", "doctor.ts", "delegate.ts", "goal.ts", "compiler/index.ts", "runtime/driver.ts", "subagent/runner.ts", "store/runs.ts", "integration/rpc.ts", "tui/monitor.ts", "skill/pi-subflow/SKILL.md", "docs/agent-creation-proposal.md"];
+            const packed = JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path);
+            const set = new Set(packed);
+            const missing = required.filter((e) => !set.has(e));
+            if (missing.length) { console.error("pack missing entry points:", missing.join(", ")); process.exit(1); }
+            const leaks = packed.filter((p) => p.startsWith("__tests__/") || p.startsWith("demo/") || ["tsconfig.json", "biome.json", "package-lock.json"].includes(p));
+            if (leaks.length) { console.error("pack leaked non-package files:", leaks.join(", ")); process.exit(1); }
+          '

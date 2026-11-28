@@ -1,0 +1,94 @@
+{
+	"name": "pi-subflow",
+	"version": "0.1.0",
+	"description": "Dynamic multi-subagent workflows and delegation for pi: typed asks, named phases, holes, replayable runs, and a terminal monitor",
+	"keywords": [
+		"pi-package",
+		"pi-extension",
+		"pi",
+		"workflow",
+		"subflow",
+		"subagents",
+		"orchestration",
+		"delegation",
+		"tui"
+	],
+	"license": "MIT",
+	"private": false,
+	"type": "module",
+	"main": "./index.ts",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ningh123/pi-subflow.git"
+	},
+	"bugs": {
+		"url": "https://github.com/ningh123/pi-subflow/issues"
+	},
+	"homepage": "https://github.com/ningh123/pi-subflow#readme",
+	"author": {
+		"name": "Ning",
+		"email": "ningh@ohmrabbit.com"
+	},
+	"files": [
+		"index.ts",
+		"types.ts",
+		"settings.ts",
+		"facade.d.ts",
+		"notify.ts",
+		"tools.ts",
+		"command.ts",
+		"agent-command.ts",
+		"agent-authoring.ts",
+		"doctor.ts",
+		"delegate.ts",
+		"goal.ts",
+		"compiler",
+		"runtime",
+		"subagent",
+		"store",
+		"integration",
+		"tui",
+		"skill",
+		"docs",
+		"CHANGELOG.md"
+	],
+	"exports": {
+		".": "./index.ts",
+		"./package.json": "./package.json"
+	},
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		],
+		"skills": [
+			"./skill"
+		]
+	},
+	"scripts": {
+		"test": "node --test --test-concurrency=4 \"__tests__/*.test.ts\"",
+		"typecheck": "tsc -p tsconfig.json",
+		"lint": "biome check .",
+		"format": "biome check --write .",
+		"prepublishOnly": "npm run typecheck && npm run lint && npm test"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": ">=1.6.0 <2",
+		"@earendil-works/pi-tui": ">=1.6.0 <2",
+		"typebox": "^1.3.27"
+	},
+	"dependencies": {
+		"@earendil-works/pi-codemode": "^1.6.0",
+		"typescript": "^5.9.3"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.4",
+		"@earendil-works/pi-ai": "^1.6.0",
+		"@earendil-works/pi-coding-agent": "^1.6.0",
+		"@earendil-works/pi-tui": "^1.6.0",
+		"@types/node": "^25.9.1",
+		"typebox": "1.3.27"
+	}
+}

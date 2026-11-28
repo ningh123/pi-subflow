@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+*.tgz
+tmp/
+
+# Local visual demo; not part of the package or the test suite.
+demo/
