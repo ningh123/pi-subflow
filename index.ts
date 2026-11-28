@@ -4297,7 +4297,11 @@ class SessionEngine implements Engine {
 				heldAt = stats.mtimeMs;
 				heldIno = stats.ino;
 			} catch {
+				// The file the pin held is gone, and the tail it fed is stale with it: a file written
+				// back under the same name can carry the inode the delete freed, and the tail would
+				// grow it from where the old read stopped. The tail goes with the pin.
 				this.sessionFiles.delete(at);
+				this.tails.forget(at);
 				return this.pinNewestSession(at, sessions, key);
 			}
 			// The pin stands in for a session file the record never named (a run resumed before its

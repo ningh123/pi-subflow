@@ -158,6 +158,15 @@ export class SessionTails {
 	}
 
 	/**
+	 * Drops the tail of one key, as when the file it was read from is found gone: a file written
+	 * back under the same name can carry the inode the delete freed, so the tail it held is the
+	 * only thing left that still says the old file, and the next read starts whole without it.
+	 */
+	forget(key: string): void {
+		this.tails.delete(key);
+	}
+
+	/**
 	 * The last `lines` messages of the file, oldest first, and nothing when the file is not there.
 	 * The cache of `key` is read again in full when the file was written over or when more messages
 	 * are asked for than it keeps, and from its old end when the file grew; a stamp that did not

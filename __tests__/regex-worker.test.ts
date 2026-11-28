@@ -19,6 +19,13 @@ const HOSTILE_TIMEOUT_MS = 50;
 const HEALTHY_TIMEOUT_MS = 5_000;
 
 /**
+ * The wall-clock slack a measured deadline is given: the test's clock starts a moment after the
+ * deadline was armed, and libuv arms timers on a loop clock coarser than `Date.now`, so a search
+ * may give up a few milliseconds shy of its deadline by the wall clock and still have waited it out.
+ */
+const MEASURED_SKEW_MS = 5;
+
+/**
  * Asserts the search failed with the timeout it was given, and answers how long it took to give up:
  * a search is failed by its own deadline, whatever became of the worker it ran on.
  */
@@ -48,7 +55,7 @@ describe("regex-worker", () => {
 
 	it("fails a search at its own deadline with the timeout it was given", async () => {
 		const elapsed = await timedOut(matchLines(ENDLESS, [ENDLESS_LINE], HOSTILE_TIMEOUT_MS), HOSTILE_TIMEOUT_MS);
-		assert.ok(elapsed >= HOSTILE_TIMEOUT_MS - 1, `the search gave up after ${elapsed} ms, before its deadline`);
+		assert.ok(elapsed >= HOSTILE_TIMEOUT_MS - MEASURED_SKEW_MS, `the search gave up after ${elapsed} ms, before its deadline`);
 	});
 
 	it("answers a search made after a timeout, on the worker it starts anew", async () => {

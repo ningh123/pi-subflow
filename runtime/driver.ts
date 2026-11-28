@@ -1100,6 +1100,12 @@ export class RunDriver {
 	private readonly schemas: Record<string, unknown>;
 	/** Every command a request may run: those the script names by a literal, and those its fills name. */
 	private readonly commands = new Set<string>();
+	/**
+	 * The commands of the run that are in flight. A settle waits for these to be over: ending a
+	 * command takes signals and a grace period, and a run that is settled with a command only
+	 * signalled would leave a process alive behind a stop that reports the run ended.
+	 */
+	private readonly runningCommands = new Set<Promise<unknown>>();
 	private readonly settled: Promise<RunOutcome>;
 	private resolveSettled: (outcome: RunOutcome) => void = () => undefined;
 	private state: "new" | "running" | "settled" = "new";
@@ -1668,6 +1674,10 @@ export class RunDriver {
 		this.quietTimer = undefined;
 		this.flushTimer = undefined;
 		this.activity.abort(new Error("The run ended"));
+		// Every command in flight is being ended through the signal: its death is part of the settle.
+		// The waits are bounded, by the grace period and its escalation at the longest, and a command
+		// that ended on its own is over already, so this never holds a settle that has nothing to wait for.
+		await Promise.allSettled([...this.runningCommands]);
 		// The run ended when the driver ended it, or now, when the script did: from here its clock stands still.
 		const now = this.clock();
 		this.ended = now;
@@ -2599,8 +2609,10 @@ export class RunDriver {
 				} else step.startedAt ??= this.now();
 			}
 			this.touch();
+			const ending = runCommand(this.cwd, cmd, request.args, request.opts, this.activity.signal, undefined, this.runDir);
+			this.runningCommands.add(ending);
 			try {
-				const out = await runCommand(this.cwd, cmd, request.args, request.opts, this.activity.signal, undefined, this.runDir);
+				const out = await ending;
 				return { ok: true, value: out };
 			} catch (error) {
 				if (error instanceof CancelledError && !this.stopped(call)) {
@@ -2612,6 +2624,8 @@ export class RunDriver {
 					continue;
 				}
 				return toOutcome(error);
+			} finally {
+				this.runningCommands.delete(ending);
 			}
 		}
 	}

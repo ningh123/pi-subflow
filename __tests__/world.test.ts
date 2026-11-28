@@ -923,7 +923,8 @@ describe("git", () => {
 		);
 		const newest = commits[0];
 		assert.equal(newest?.author, "Workflow Test");
-		assert.match(newest?.date ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+		// Git writes a UTC date as `Z` from 2.45 on and as `+00:00` before that; both are strict ISO 8601.
+		assert.match(newest?.date ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/);
 		assert.equal(newest?.hash, gitIn(dir, ["rev-parse", "HEAD"]).trim());
 		assert.equal((await gitLog(dir, 2)).length, 2);
 		assert.deepEqual(await gitLog(dir, 0), []);
