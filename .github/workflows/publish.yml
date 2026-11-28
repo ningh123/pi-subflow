@@ -38,12 +38,16 @@ jobs:
       - name: Assert the npm CLI supports trusted publishing
         # Trusted publishing needs npm >= 11.5.1. Node 24 normally ships a
         # newer npm, but assert it explicitly instead of relying on the kit.
+        # The version comes from `npm --version`: `process.versions.npm` is
+        # gone in recent Node, and undefined there would fail the check with
+        # a TypeError instead of the version answer it is here to give.
         run: |
           set -euo pipefail
-          node -e '
-            const [major, minor, patch] = process.versions.npm.split(".").map(Number);
+          NPM_VERSION="$(npm --version)"
+          NPM_VERSION="$NPM_VERSION" node -e '
+            const [major, minor, patch] = process.env.NPM_VERSION.split(".").map(Number);
             const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
-            if (!ok) { console.error("npm >= 11.5.1 is required for trusted publishing, got " + process.versions.npm); process.exit(1); }
+            if (!ok) { console.error("npm >= 11.5.1 is required for trusted publishing, got " + process.env.NPM_VERSION); process.exit(1); }
           '
       - name: Check the tag against package.json
         # The ref is passed through the environment, never interpolated into
