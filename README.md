@@ -8,7 +8,7 @@ phases, and follow all of it in the terminal.
  ◉ Fix the failing checkout tests · 3m 12s · phases 3/5 · asks 11/14 · round 2
  ✓ Survey every changed file → ✓ Implement the fix → ✓ Check that the tests still pass → ◉ Fix the remaining failures ↺ → ○ Write the final report
  ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout
- commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                                    /subflow
+ commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                                                               /subflow
 ```
 
 The sample is illustrative. pi has no subagents of its own: pi-subflow starts them as `pi` child
