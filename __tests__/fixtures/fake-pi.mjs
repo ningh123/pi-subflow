@@ -8,6 +8,8 @@
  *
  * Markers:
  *   [fake:text:<reply>]            an assistant message that is text and makes no tool call
+ *   [fake:stream:<text>]           the same, streamed in deltas of ten characters
+ *   [fake:thinking:<thought>:<reply>]  a turn that thinks first, then answers
  *   [fake:tool:<name>:<json>]      an assistant message with one tool call, which then runs
  *   [fake:result:<json>]           a call of workflow_result with those arguments, which writes the answer to result.json the way the child extension does, then an abort
  *   [fake:result-hang:<json>]      the call and the write of [fake:result:...], but no settle: the answer is in while the run hangs, until something ends it
@@ -49,6 +51,9 @@ import { setTimeout as delay } from "node:timers/promises";
 
 /** The marker every instruction to the fake starts with. */
 const MARKER = "[fake:";
+
+/** How many characters one delta of `[fake:stream:...]` carries. */
+const STREAM_DELTA_CHARS = 10;
 
 /** How often the fake looks for the answer to a question it asked. */
 const ANSWER_POLL_MS = 10;
@@ -328,6 +333,22 @@ function endTurn(message) {
 	emit({ type: "turn_end", message, toolResults: [] });
 }
 
+/** Emits one turn whose assistant message thinks first, then answers. */
+function thinkingTurn(thought, text) {
+	const message = assistantMessage([{ type: "thinking", thinking: thought }, { type: "text", text }]);
+	const cut = Math.floor(thought.length / 2);
+	beginTurn(message, [
+		{ type: "thinking_start", contentIndex: 0 },
+		{ type: "thinking_delta", contentIndex: 0, delta: thought.slice(0, cut) },
+		{ type: "thinking_delta", contentIndex: 0, delta: thought.slice(cut) },
+		{ type: "thinking_end", contentIndex: 0, content: thought },
+		{ type: "text_start", contentIndex: 1 },
+		{ type: "text_delta", contentIndex: 1, delta: text },
+		{ type: "text_end", contentIndex: 1, content: text },
+	]);
+	endTurn(message);
+}
+
 /** Emits one turn whose assistant message is text and makes no tool call. */
 function textTurn(text) {
 	const message = assistantMessage([{ type: "text", text }]);
@@ -339,6 +360,21 @@ function textTurn(text) {
 		...(cut < text.length ? [{ type: "text_delta", contentIndex: 0, delta: text.slice(cut) }] : []),
 		{ type: "text_end", contentIndex: 0, content: text },
 	]);
+	endTurn(message);
+}
+
+/**
+ * Emits one turn whose assistant message is text, streamed in deltas of `STREAM_DELTA_CHARS`: the
+ * runner sees many small updates, as it does from a provider that streams a long answer.
+ */
+function streamTurn(text) {
+	const message = assistantMessage([{ type: "text", text }]);
+	const events = [{ type: "text_start", contentIndex: 0 }];
+	for (let at = 0; at < text.length; at += STREAM_DELTA_CHARS) {
+		events.push({ type: "text_delta", contentIndex: 0, delta: text.slice(at, at + STREAM_DELTA_CHARS) });
+	}
+	events.push({ type: "text_end", contentIndex: 0, content: text });
+	beginTurn(message, events);
 	endTurn(message);
 }
 
@@ -424,11 +460,20 @@ async function run(markers) {
 		}
 		const options = marker.text.split(":");
 		switch (marker.kind) {
+			case "thinking": {
+				const colon = marker.text.indexOf(":");
+				thinkingTurn(marker.text.slice(0, colon), marker.text.slice(colon + 1));
+				break;
+			}
 			case "text": {
 				const lines = echoSteering
 					? [...steering.map((sent) => `Steered: ${sent}`), ...answers.map((given) => `Answered: ${given}`)]
 					: [];
 				textTurn([marker.text, ...lines].join("\n"));
+				break;
+			}
+			case "stream": {
+				streamTurn(marker.text);
 				break;
 			}
 			case "tool": {

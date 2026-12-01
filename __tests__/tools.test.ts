@@ -308,6 +308,7 @@ function fakeEngine(answers: Answers = {}, overrides: Partial<Engine> = {}) {
 		agentDefinitions: recorder("agentDefinitions"),
 		doctor: recorder("doctor"),
 		setPanel: recorder("setPanel"),
+		setPanelExpanded: recorder("setPanelExpanded"),
 		openMonitor: recorder("openMonitor"),
 	} satisfies Engine;
 	return { engine: Object.assign(engine, overrides) as Engine, calls };

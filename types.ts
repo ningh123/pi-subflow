@@ -85,6 +85,8 @@ export interface StepRecord {
 	endedAt?: number;
 	/** The subagent's current tool call, e.g. "bash npm test". */
 	activity?: string;
+	/** The tail of what the subagent writes while it makes no tool call: its thinking, or its reply. */
+	writing?: { kind: "thinking" | "text"; tail: string };
 	touched?: "none" | "read" | "write";
 	usage?: UsageTotals;
 	error?: string;

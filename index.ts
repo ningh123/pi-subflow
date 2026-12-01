@@ -26,6 +26,7 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 	highlightCode,
+	keyText,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
@@ -172,7 +173,7 @@ import { registerTools } from "./tools.ts";
 import { registerCardRenderers } from "./tui/cards.ts";
 import { type ConfirmResult, confirmDialogFactory, type KeySource, type TuiSource } from "./tui/confirm.ts";
 import { formatDuration, formatUsd } from "./tui/format.ts";
-import { type LivePanelSource, livePanelFactory, type PanelRun } from "./tui/live-panel.ts";
+import { DEFAULT_KEY, type LivePanelSource, livePanelFactory, type PanelRun, PULSE_MS, pulses } from "./tui/live-panel.ts";
 import { type MonitorAction, type MonitorSnapshot, type MonitorSource, monitorFactory, type PresetView } from "./tui/monitor.ts";
 import {
 	type PlanDefinition,
@@ -330,6 +331,8 @@ export interface EngineUi {
 	setWidget?(key: string, content: ((tui: RenderSource, theme: Theme) => Surface) | undefined): void;
 	/** Puts a text in the editor; `ctx.ui.setEditorText` of pi. */
 	setEditorText?(text: string): void;
+	/** Whether pi shows the tool output of its transcript expanded; `ctx.ui.getToolsExpanded` of pi, absent where the UI has no such state. */
+	getToolsExpanded?(): boolean | undefined;
 }
 
 /** What the engine needs of the context of a session. */
@@ -428,6 +431,9 @@ export interface Engine extends SubflowCore {
 	agentDefinitions(): AgentDefinitionEntry[];
 	doctor(): Promise<DoctorLine[]>;
 	setPanel(on: boolean): void;
+	setPanelExpanded(on: boolean): void;
+	/** Whether the user wants the live panel: `widget off` removes it until `widget on` puts it back. */
+	panelWanted?(): boolean;
 	openMonitor(): Promise<void>;
 }
 
@@ -823,6 +829,8 @@ function uiOf(ui: ExtensionContext["ui"]): EngineUi {
 		setWidget: (key, content) =>
 			ui.setWidget(key, content === undefined ? undefined : (tui, theme) => component(content(tui, theme))),
 		setEditorText: (text) => ui.setEditorText(text),
+		// The panel is in the form pi shows its tool output in, so one key expands what the user looks at.
+		getToolsExpanded: () => ui.getToolsExpanded?.(),
 	};
 }
 
@@ -1053,7 +1061,17 @@ class SessionEngine implements Engine {
 	private contextNow: EngineContext | undefined;
 	private events: EventPublisher | undefined;
 	private eventsFor = "";
-	private panelWanted = true;
+	private panelRequested = true;
+	/**
+	 * Whether the panel shows the expanded form of the one run: `ctrl+o`, the key of pi that expands the
+	 * tool output, folds and expands it too, and `/subflow widget expanded on|off` sets it as it is.
+	 */
+	private panelExpanded = true;
+	/**
+	 * Whether pi showed its tool output expanded at the last frame the panel read: a press of `ctrl+o`
+	 * arrives as a change of it, since the extension cannot register a key pi reserves for itself.
+	 */
+	private toolOutputExpanded: boolean | undefined;
 	private panelShown = false;
 	private requestRender: (() => void) | undefined;
 	private monitorRender: (() => void) | undefined;
@@ -1065,6 +1083,8 @@ class SessionEngine implements Engine {
 	private panelSecond = -1;
 	private panelTime = 0;
 	private tick: unknown;
+	/** The timer of the pulse of the live panel, while it shows a run that goes on. */
+	private frame: unknown;
 	/** The revision the last tick of the engine told the screens about, so a tick over an unchanged session tells nothing. */
 	private toldRevision = -1;
 	/** The tails of the session files of the runs, each kept until its file changes, so a frame of the monitor reads a file only when it grew. */
@@ -1088,6 +1108,9 @@ class SessionEngine implements Engine {
 		runs: () => this.panelViews(),
 		now: () => this.panelTime,
 		rows: () => this.panelRows(),
+		expanded: () => this.panelForm(),
+		/** The key pi reserves for expanding its own output: the panel names the one the session has. */
+		key: () => keyText("app.tools.expand") || DEFAULT_KEY,
 	};
 	/** What the monitor needs and cannot fetch itself. */
 	private readonly monitor: MonitorSource = {
@@ -1219,6 +1242,10 @@ class SessionEngine implements Engine {
 		if (this.tick !== undefined) {
 			this.timers.clear(this.tick);
 			this.tick = undefined;
+		}
+		if (this.frame !== undefined) {
+			this.timers.clear(this.frame);
+			this.frame = undefined;
 		}
 		this.showPanel(false);
 		this.waiters.clear();
@@ -3911,12 +3938,51 @@ class SessionEngine implements Engine {
 
 	/** Shows or hides the live panel for this session; the setting `widget` decides whether it can be shown at all. */
 	setPanel(on: boolean): void {
-		this.panelWanted = on;
+		this.panelRequested = on;
 		this.syncPanel();
 		this.tellScreens();
 	}
 
-	/** The one timer of the engine: it looks once a second whether a screen needs a new frame. */
+	/** Whether the user wants the live panel: `widget off` removes it until `widget on` puts it back. */
+	panelWanted(): boolean {
+		return this.panelRequested;
+	}
+
+	/** Sets the form of the panel: the one run then shows every live item on a line of its own. */
+	setPanelExpanded(on: boolean): void {
+		// A press of the key that came before this command is behind the user's choice, not after it.
+		this.readKeyState();
+		if (on === this.panelExpanded) return;
+		this.panelExpanded = on;
+		this.askRender(true);
+	}
+
+	/**
+	 * The form of the panel: the one run shows every live item on a line of its own, and `ctrl+o`, the key
+	 * of pi that expands its tool output, folds it back. The extension cannot register that key—pi keeps
+	 * it for itself—so the panel reads the state of pi instead: a change of it is a press of the key.
+	 *
+	 * Only a press the panel could see counts, which is why the state is read again when the panel is
+	 * shown and when a command sets one of its forms: the key moves while no panel shows, folding pi's
+	 * own output, and that press is not the panel's.
+	 */
+	private panelForm(): boolean {
+		const expanded = this.context()?.ui.getToolsExpanded?.();
+		if (expanded === undefined) return this.panelExpanded;
+		if (this.toolOutputExpanded !== undefined && expanded !== this.toolOutputExpanded) this.panelExpanded = !this.panelExpanded;
+		this.toolOutputExpanded = expanded;
+		return this.panelExpanded;
+	}
+
+	/**
+	 * Takes the state of the key that folds the panel as it stands, without counting it as a press: it is
+	 * the point a later press is measured from.
+	 */
+	private readKeyState(): void {
+		this.toolOutputExpanded = this.context()?.ui.getToolsExpanded?.();
+	}
+
+	/** The timer of the clock: it looks once a second whether a screen needs a new frame. The pulse has a timer of its own, `frame`. */
 	private startTicking(): void {
 		if (this.tick !== undefined) return;
 		this.tick = this.timers.set(() => {
@@ -3935,19 +4001,49 @@ class SessionEngine implements Engine {
 		}, TICK_MS);
 	}
 
-	/** Asks pi for a frame, only when a run changed or the second did since the last frame. */
-	private askRender(): void {
+	/** Asks pi for a frame, when a run changed, the second moved, or a frame of the pulse is forced. */
+	private askRender(force = false): void {
 		if (!this.panelShown && this.monitorRender === undefined) return;
-		const second = Math.floor(this.now() / 1000);
-		if (second === this.renderedSecond && this.revision === this.renderedRevision) return;
+		const now = this.now();
+		const second = Math.floor(now / 1000);
+		if (!force && second === this.renderedSecond && this.revision === this.renderedRevision) return;
 		this.renderedSecond = second;
 		this.renderedRevision = this.revision;
+		// The panel paints the frame it is asked for: its time moves the durations of the steps and the pulse.
+		this.panelTime = now;
 		try {
 			if (this.panelShown) this.requestRender?.();
-			this.monitorRender?.();
+			// A frame the pulse forces moves the panel alone: the monitor lays its own out on the timer of the clock.
+			if (!force) this.monitorRender?.();
 		} catch {
 			// The terminal belongs to pi.
 		}
+		this.startFrames();
+	}
+
+	/**
+	 * Arms the next frame of the pulse while the panel is shown and a glyph of it moves: nothing else
+	 * of the panel moves between the seconds, so the timer stops as soon as no glyph would, and
+	 * `askRender` arms it again when one starts to move. While the monitor is open the panel is
+	 * covered, so no frame of the pulse is asked for either.
+	 */
+	private startFrames(): void {
+		if (this.frame !== undefined || !this.panelShown || this.monitorRender !== undefined || !this.animates()) return;
+		this.frame = this.timers.set(() => {
+			this.frame = undefined;
+			if (!this.panelShown || !this.animates()) return;
+			this.askRender(true);
+		}, PULSE_MS);
+	}
+
+	/**
+	 * Whether a glyph of the panel moves between the seconds, so that the pulse has to ask for the
+	 * next frame. `pulses` answers from what the panel draws: a step that works. The line that names a
+	 * run holds a word and no glyph, and nothing moves while every step is paused, waiting, or
+	 * settled, so no frame is asked for.
+	 */
+	private animates(): boolean {
+		return pulses(this.panelViews());
 	}
 
 	/** Tells every screen that follows the runs, as the monitor does. */
@@ -3956,7 +4052,7 @@ class SessionEngine implements Engine {
 	}
 
 	private syncPanel(): void {
-		this.showPanel(this.panelWanted && this.settings.widget && this.active.size > 0 && !this.closing);
+		this.showPanel(this.panelRequested && this.settings.widget && this.active.size > 0 && !this.closing);
 	}
 
 	private showPanel(on: boolean): void {
@@ -3966,6 +4062,12 @@ class SessionEngine implements Engine {
 		if (!on) {
 			this.panelShown = false;
 			this.requestRender = undefined;
+			// The key is noted as it stands now, so a press made while nothing shows is not replayed later.
+			this.readKeyState();
+			if (this.frame !== undefined) {
+				this.timers.clear(this.frame);
+				this.frame = undefined;
+			}
 			try {
 				ui?.setWidget?.(PANEL_KEY, undefined);
 			} catch {
@@ -3974,6 +4076,9 @@ class SessionEngine implements Engine {
 			return;
 		}
 		if (context?.mode !== "tui" || ui?.setWidget === undefined) return;
+		// The state of the key the panel follows is taken as it stands now: a press made while it was
+		// hidden folded pi's output, not the panel.
+		this.readKeyState();
 		const panel = livePanelFactory(this.panelSource);
 		ui.setWidget(PANEL_KEY, (tui, theme) => {
 			// The panel reads no clock and keeps no timer: the engine asks for its frames through the terminal.

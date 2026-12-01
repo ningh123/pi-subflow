@@ -293,6 +293,11 @@ export class FakeAsk {
 		this.report({ type: "text", delta });
 	}
 
+	/** Reports the tail of what the subagent writes, as the runner does once it makes no tool call. */
+	writing(kind: "thinking" | "text", tail: string): void {
+		this.report({ type: "writing", kind, tail });
+	}
+
 	/** Reports what the ask consumed so far. */
 	usage(usage: Partial<UsageTotals> & { toolCalls?: number }): void {
 		const { toolCalls = 0, ...totals } = usage;

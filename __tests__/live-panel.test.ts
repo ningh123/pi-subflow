@@ -8,7 +8,15 @@ import { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 
 import { type Painter, spanText, type Token } from "../tui/format.ts";
-import { LivePanel, type LivePanelSource, layoutPanel, livePanelFactory, type PanelRun } from "../tui/live-panel.ts";
+import {
+	LivePanel,
+	type LivePanelSource,
+	layoutPanel,
+	livePanelFactory,
+	type PanelRun,
+	PULSE_MS,
+	pulses,
+} from "../tui/live-panel.ts";
 import type { HoleView, PhaseStatus, PhaseView, RunSummary, RunView, StepView } from "../tui/view.ts";
 
 /** The moment every layout is made for. */
@@ -251,12 +259,18 @@ function plainRun(name: string, quietAgo: number, extra: Partial<RunView> = {}):
 	};
 }
 
-function layout(runs: readonly PanelRun[], width: number, rows = 40): { lines: string[]; omitted: readonly PanelRun[] } {
-	const { lines, omitted } = layoutPanel(runs, { width, rows, now: NOW });
+function layout(
+	runs: readonly PanelRun[],
+	width: number,
+	rows = 40,
+	expanded = false,
+): { lines: string[]; omitted: readonly PanelRun[] } {
+	const { lines, omitted } = layoutPanel(runs, { width, rows, now: NOW, expanded });
 	return { lines: lines.map((line) => spanText(line)), omitted };
 }
 
-const linesOf = (runs: readonly PanelRun[], width: number, rows = 40): string[] => layout(runs, width, rows).lines;
+const linesOf = (runs: readonly PanelRun[], width: number, rows = 40, expanded = false): string[] =>
+	layout(runs, width, rows, expanded).lines;
 const firstLine = (target: PanelRun, width = 120): string => linesOf([target], width)[0] ?? "";
 const nowLine = (target: PanelRun, width = 120): string => linesOf([target], width)[2] ?? "";
 
@@ -265,7 +279,12 @@ function blockNames(lines: readonly string[], blockHeight = 3): string[] {
 	const start = lines[0]?.startsWith(" +") ? 1 : 0;
 	const names: string[] = [];
 	for (let index = start; index < lines.length - 1; index += blockHeight) {
-		names.push((lines[index] ?? "").trim().slice(2).split(" · ")[0] ?? "");
+		names.push(
+			(lines[index] ?? "")
+				.trim()
+				.replace(/^(Workflow|Delegation) /, "")
+				.split(" · ")[0] ?? "",
+		);
 	}
 	return names;
 }
@@ -282,7 +301,7 @@ describe("layoutPanel with one run", () => {
 	it("is four lines from 96 columns, as in the display mockup", () => {
 		const lines = linesOf([run()], 120);
 		assert.deepEqual(lines.slice(0, 3), [
-			" ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 			" ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
 			" ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout",
 		]);
@@ -294,7 +313,7 @@ describe("layoutPanel with one run", () => {
 	it("is three lines from 40 columns, with the cost beside /workflow from 80", () => {
 		const at80 = linesOf([run()], 80);
 		assert.deepEqual(at80.slice(0, 2), [
-			" ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 			" ✓ 调研每个… → ✓ 实现修复 → ✓ Check tha… → ◉ 修复剩余… ↺ → ○ 汇总并产…",
 		]);
 		// Beside the cost only the first step fits, and without its elapsed time.
@@ -306,21 +325,312 @@ describe("layoutPanel with one run", () => {
 	});
 
 	it("is two lines below 40 columns: the graph goes and phases moves into the header", () => {
-		assert.deepEqual(linesOf([run()], 39), [
-			" ◉ 修复 checkout… · phases 3/5 · 3m 12s",
-			" ◉ fixer · bash n…   +3 more  /workflow",
-		]);
-		assert.deepEqual(linesOf([run()], 36), [" ◉ 修复 check… · phases 3/5 · 3m 12s", " ◉ fixer · bas…   +3 more  /workflow"]);
+		// The word of the kind gives way below the rung where it no longer leaves the name its floor.
+		assert.deepEqual(linesOf([run()], 39), [" 修复 checkout … · phases 3/5 · 3m 12s", " ◉ fixer · bash n…   +3 more  /workflow"]);
+		assert.deepEqual(linesOf([run()], 36), [" 修复 checkou… · phases 3/5 · 3m 12s", " ◉ fixer · bas…   +3 more  /workflow"]);
 		assert.equal(linesOf([run()], 40).length, 3);
 	});
 
 	it("is the mockup of 60 columns", () => {
 		const lines = linesOf([run()], 60);
 		assert.deepEqual(lines.slice(0, 2), [
-			" ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5",
 			" ✓3 → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
 		]);
 		assertFlush(lines[2], " ◉ fixer · bash npm test -- coupon   +3 more", "/workflow", 60);
+	});
+
+	it("names the key that folds it from 96 columns, and the key that expands it from 80", () => {
+		// The folded form names the key on the totals line, which only the wide form has.
+		assert.ok(linesOf([run()], 96)[3]?.endsWith("ctrl+o expand · /workflow"), JSON.stringify(linesOf([run()], 96)[3]));
+		assert.equal(
+			linesOf([run()], 95).some((line) => line.includes("ctrl+o")),
+			false,
+		);
+		// The expanded form names it on the line that closes it, from 80 columns.
+		assert.ok(linesOf([run()], 80, 40, true).at(-1)?.endsWith("ctrl+o fold · /workflow"));
+		assert.equal(
+			linesOf([run()], 79, 40, true).some((line) => line.includes("ctrl+o")),
+			false,
+		);
+	});
+
+	it("names the key the size carries, and reads no keymap of its own", () => {
+		// A layout is made from its inputs alone: the key comes in with the size, as the keymap of pi names it.
+		const rebound = layoutPanel([run()], { width: 96, rows: 40, now: NOW, key: "ctrl+t" }).lines.map((line) => spanText(line));
+		assert.ok(rebound[3]?.endsWith("ctrl+t expand · /workflow"), JSON.stringify(rebound[3]));
+		// A size that names no key gets the one pi ships.
+		assert.ok(linesOf([run()], 96)[3]?.endsWith("ctrl+o expand · /workflow"));
+	});
+});
+
+describe("the expanded panel of one run", () => {
+	it("gives every live step, queued step, and log line its own line, and ends with the key that folds it", () => {
+		const lines = linesOf([run()], 120, 40, true);
+		assert.deepEqual(lines.slice(0, 8), [
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
+			" ◉ fixer · bash npm test -- coupon · 1m 04s",
+			" ◉ reviewer · read src/checkout.ts · 42s",
+			" ◉ writer · edit docs/changelog.md · 31s",
+			" ◉ scout · grep 'retryCount <' src · 18s",
+			" ○ fixer · queued · Verify the retry path keeps the old 3-attempt limit",
+			" · npm test exited 1: 3 failing (coupon, retry, lock)",
+		]);
+		assert.deepEqual(lines.slice(8, 9), [" · writer: session reused from ask #7"]);
+		assertFlush(lines[9], " commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00", "ctrl+o fold · /workflow", 120);
+		assert.equal(lines.length, 10);
+	});
+
+	it("puts a waiting question above the steps that wait for it", () => {
+		const lines = linesOf([ASKING], 120, 40, true);
+		assert.deepEqual(lines.slice(0, 3), [
+			" Workflow 补充 API 文档 · waiting for your answer · reply in chat · 48s · phases 1/3 · asks 1/6",
+			" ✓ 读现有文档 → ◉ 更新 README 与 docs/ → ○ 校对链接",
+			" ? docs-writer asks: README 里的重试次数要改成 5 吗，还是等配置迁移完成？",
+		]);
+		// The step of the question is not listed twice.
+		assert.equal(
+			lines.some((line) => line.includes("Update README retry section")),
+			false,
+		);
+	});
+
+	it("keeps the bound of the panel and counts what it left out on the line before the totals", () => {
+		const queued: StepView[] = Array.from({ length: 9 }, (_, index) => ({
+			id: 30 + index,
+			kind: "ask",
+			phase: 3,
+			agent: `scout-${index + 1}`,
+			label: `Check retry path ${index + 1}`,
+			state: "queued",
+		}));
+		const lines = linesOf([run({ steps: [...STEPS, ...queued] })], 120, 40, true);
+		assert.equal(lines.length, 13);
+		assert.equal(lines.at(-2), " +7 more");
+		assertFlush(lines.at(-1), " commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00", "ctrl+o fold · /workflow", 120);
+	});
+
+	it("shows what a step thinks or writes in its status, and gives that up before the metrics", () => {
+		const writing = run({
+			steps: [
+				{
+					...step(14, "reviewer", 64_000, "read src/a.ts", { tokens: { input: 1_200, output: 300 } }),
+					writing: { kind: "thinking", tail: "the retry path is only used once" },
+				},
+			],
+			logs: [],
+		});
+		const line = linesOf([writing], 120, 40, true).find((entry) => entry.includes("reviewer")) ?? "";
+		assert.equal(line, " ◉ reviewer · thinking · the retry path is only used once · 1m 04s · ↑1.2k ↓300");
+		// Narrow, the tail is what the metrics do not need.
+		const narrow = linesOf([writing], 60, 40, true).find((entry) => entry.includes("reviewer")) ?? "";
+		assert.ok(narrow.startsWith(" ◉ reviewer · thinking · the retry"), JSON.stringify(narrow));
+		assert.ok(narrow.endsWith("1m 04s · ↑1.2k ↓300"), JSON.stringify(narrow));
+		assert.equal(visibleWidth(narrow), 60);
+	});
+
+	it("keeps the metrics of a step whole while its status gives way", () => {
+		const long = run({
+			steps: [
+				step(14, "review-tests", 64_000, "bash grep -n 'assert' __tests__/index-surface.test.ts some/other/path.ts", {
+					tokens: { input: 12_000, output: 3_100 },
+				}),
+			],
+			logs: [],
+		});
+		const narrow = linesOf([long], 60, 40, true);
+		const line = narrow.find((entry) => entry.includes("review-tests")) ?? "";
+		// The status gives way, and the elapsed time and the tokens of the step stay whole.
+		assert.equal(line, " ◉ review-tests · bash grep -n 'asser… · 1m 04s · ↑12k ↓3.1k", JSON.stringify(narrow));
+		assert.equal(visibleWidth(line), 60);
+		// With room to spare the whole status shows, and the metrics keep their place at the end.
+		const wide = linesOf([long], 120, 40, true).find((entry) => entry.includes("review-tests")) ?? "";
+		assert.ok(wide.endsWith("· 1m 04s · ↑12k ↓3.1k"), JSON.stringify(wide));
+		assert.ok(wide.includes("some/other/path.ts"), JSON.stringify(wide));
+	});
+
+	it("keeps the metrics of a step that gives its name the rest of the line, and reads who and what first below that", () => {
+		const long = run({
+			steps: [
+				step(
+					14,
+					"review-every-single-changed-file-in-the-tree",
+					64_000,
+					"bash grep -n 'assert' __tests__/index-surface.test.ts",
+					{ tokens: { input: 12_000, output: 3_100 } },
+				),
+			],
+			logs: [],
+		});
+		// A name of forty columns leaves the metrics the room they need: the name gives way, not the metrics.
+		const wide = linesOf([long], 60, 40, true).find((entry) => entry.includes("review-every")) ?? "";
+		assert.equal(wide, " ◉ review-every-single-changed-file-i… · 1m 04s · ↑12k ↓3.1k");
+		assert.equal(visibleWidth(wide), 60);
+		// Below that the line says who and what, and the metrics wait for a wider one.
+		const narrow = linesOf([long], 24, 40, true).find((entry) => entry.includes("review-every")) ?? "";
+		assert.equal(narrow, " ◉ review-every-single-…");
+		assert.equal(visibleWidth(narrow), 24);
+	});
+
+	it("reads a reply a step writes as writing, as it reads a thought as thinking", () => {
+		const replying = run({
+			steps: [{ ...step(14, "reviewer", 64_000, "read src/a.ts"), writing: { kind: "text", tail: "the retry path is fine" } }],
+			logs: [],
+		});
+		const line = linesOf([replying], 120, 40, true).find((entry) => entry.includes("reviewer")) ?? "";
+		assert.equal(line, " ◉ reviewer · writing · the retry path is fine · 1m 04s");
+	});
+
+	it("is the single-run form only: blocks of several runs stay compact, whatever the key says", () => {
+		assert.deepEqual(linesOf(THREE, 120, 40, true), linesOf(THREE, 120));
+	});
+
+	it("lists a waiting question, a waiting hole, and a step the provider sent away above the steps", () => {
+		const held: PanelRun = run({
+			summary: { ...SUMMARY, run: view({ waiting: "hole" }) },
+			questions: [{ id: "q-1", agent: "docs-writer", question: "重试次数改成 5 吗？", evidence: "", askedAt: NOW - 20_000 }],
+			holes: [{ id: "h-1", name: "pickRollout", type: "Rollout", prompt: "谁先拿到这次改动？", line: 12, bindings: [] }],
+			steps: [
+				step(21, "fixer", 64_000, "bash npm test -- coupon"),
+				step(22, "provider", 31_000, "bash npm test", { state: "waiting-provider" }),
+			],
+		});
+		const lines = linesOf([held], 120, 40, true);
+		assert.deepEqual(lines.slice(2, 6), [
+			" ? docs-writer asks: 重试次数改成 5 吗？",
+			" + hole pickRollout: 谁先拿到这次改动？",
+			" ◉ fixer · bash npm test -- coupon · 1m 04s",
+			" … provider · waiting for provider · 31s",
+		]);
+		// The step the provider sent away keeps the glyph of its wait, whatever frame the panel is asked for.
+		const pulsed = layoutPanel([held], { width: 120, rows: 40, now: NOW, pulse: 2, expanded: true }).lines.map((line) =>
+			spanText(line),
+		);
+		assert.ok(pulsed.includes(" … provider · waiting for provider · 31s"), JSON.stringify(pulsed));
+	});
+
+	it("names the token of every piece of an expanded line", () => {
+		assert.deepEqual(marked([run()], 2, 120, true).slice(0, 8), [
+			"text: ",
+			"accent:◉",
+			"text: ",
+			"text:fixer",
+			"dim: · ",
+			"muted:bash npm test -- coupon",
+			"dim: · ",
+			"dim:1m 04s",
+		]);
+		// A step that waits for a slot: a muted ring, its name, the state, and its instructions.
+		assert.deepEqual(marked([run()], 6, 120, true).slice(0, 8), [
+			"text: ",
+			"muted:○",
+			"text: ",
+			"text:fixer",
+			"dim: · ",
+			"muted:queued",
+			"dim: · ",
+			"muted:Verify the retry path keeps the old 3-attempt limit",
+		]);
+		// A log line ends the items, behind a dim dot.
+		assert.deepEqual(marked([run()], 7, 120, true), [
+			"text: ",
+			"dim:·",
+			"text: ",
+			"muted:npm test exited 1: 3 failing (coupon, retry, lock)",
+		]);
+	});
+
+	it("keeps the waiting items and the steps oldest first when it has to cut, and counts what it cut", () => {
+		const queued: StepView[] = Array.from({ length: 9 }, (_, index) => ({
+			id: 30 + index,
+			kind: "ask",
+			phase: 3,
+			agent: `scout-${index + 1}`,
+			label: `Check retry path ${index + 1}`,
+			state: "queued",
+		}));
+		const crowded = run({
+			questions: [{ id: "q-1", agent: "docs-writer", question: "重试次数改成 5 吗？", evidence: "", askedAt: NOW - 20_000 }],
+			holes: [{ id: "h-1", name: "pickRollout", type: "Rollout", prompt: "谁先拿到这次改动？", line: 12, bindings: [] }],
+			steps: [...STEPS, ...queued],
+		});
+		// 18 items in 9 lines between the graph and the totals: the last of them counts the 9 that are left out.
+		const lines = linesOf([crowded], 120, 40, true);
+		assert.deepEqual(lines.slice(2, 5), [
+			" ? docs-writer asks: 重试次数改成 5 吗？",
+			" + hole pickRollout: 谁先拿到这次改动？",
+			" ◉ fixer · bash npm test -- coupon · 1m 04s",
+		]);
+		assert.equal(lines.at(-2), " +9 more");
+		assertFlush(lines.at(-1), " commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00", "ctrl+o fold · /workflow", 120);
+	});
+
+	it("pulses the glyph of a live step through the frames it is given, and keeps the title of the run still", () => {
+		const pulsed = layoutPanel([run()], { width: 120, rows: 40, now: NOW, pulse: 2 }).lines.map((line) => spanText(line));
+		// The first line is the title of the run: its glyph holds whatever frame asks for the panel.
+		assert.ok(pulsed[0]?.includes("Workflow 修复 checkout 失败的测试"), JSON.stringify(pulsed[0]));
+		// The line of the step moves: what it does now is what the pulse tells apart.
+		assert.ok(pulsed[2]?.includes("◎ fixer"), JSON.stringify(pulsed[2]));
+		// A paused step keeps the glyph of its pause, whatever the frame.
+		const paused = layoutPanel([MIGRATING], { width: 120, rows: 40, now: NOW, pulse: 5, expanded: true }).lines.map((line) =>
+			spanText(line),
+		);
+		assert.ok(paused.includes(" ◍ migrator · edit config/schema.json · 31s"), JSON.stringify(paused));
+		assert.ok(paused.includes(" ║ validator · paused · 12s"), JSON.stringify(paused));
+	});
+});
+
+describe("pulses", () => {
+	/** A run that stopped, with no step of it left running. */
+	const settled = withView({ status: "completed" }, { steps: [] });
+	/** A run whose only step a pause holds. */
+	const pausedRun = withView(
+		{ status: "paused" },
+		{
+			steps: [step(40, "worker", 12_000, "read a.ts", { state: "paused" })],
+		},
+	);
+	/** A run held by a hole, its step waiting for the answer. */
+	const heldForHole = run({
+		summary: { ...SUMMARY, run: view({ waiting: "hole" }) },
+		questions: [],
+		holes: [{ id: "h-1", name: "pickRollout", type: "Rollout", prompt: "谁先拿到这次改动？", line: 12, bindings: [] }],
+		steps: [step(41, "worker", 12_000, "edit a.ts", { state: "waiting-answer" })],
+	});
+	/** A run the provider sent away. */
+	const providerRun = withView(
+		{ waiting: "provider" },
+		{
+			steps: [step(42, "worker", 12_000, "bash npm test", { state: "waiting-provider" })],
+		},
+	);
+
+	it("is true while a step works, and holds for every run of the panel", () => {
+		assert.equal(pulses([run()]), true);
+		// One run that waits beside one that works still moves.
+		assert.equal(pulses([ASKING, MIGRATING]), true);
+		// What moves is the glyph of a step, never the title of the run above it.
+		const titled = layoutPanel([run()], { width: 120, rows: 40, now: NOW, pulse: 3, expanded: true }).lines.map((line) =>
+			spanText(line),
+		);
+		assert.ok(titled[0]?.includes(" Workflow 修复 checkout 失败的测试"), JSON.stringify(titled[0]));
+	});
+
+	it("is false while every step is paused, settled, waiting, queued, or between two steps", () => {
+		assert.equal(pulses([]), false);
+		assert.equal(pulses([settled]), false);
+		assert.equal(pulses([pausedRun]), false);
+		assert.equal(pulses([ASKING]), false);
+		assert.equal(pulses([heldForHole]), false);
+		assert.equal(pulses([providerRun]), false);
+		// A run that goes on while its only step waits for an answer keeps `◉` there: no frame would change it.
+		assert.equal(pulses([run({ steps: [step(43, "worker", 12_000, "edit a.ts", { state: "waiting-answer" })] })]), false);
+		// So does a run between two steps, whose only step waits for a slot.
+		assert.equal(
+			pulses([withView({ status: "running" }, { steps: [step(44, "worker", 12_000, "read a.ts", { state: "queued" })] })]),
+			false,
+		);
 	});
 });
 
@@ -328,124 +638,130 @@ describe("the header of a run", () => {
 	it("swaps the glyph for what the run waits for and says where to answer", () => {
 		assert.equal(
 			firstLine(withView({ waiting: "answer" })),
-			" ? 修复 checkout 失败的测试 · waiting for your answer · reply in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for your answer · reply in chat · 3m 12s · phases 3/5 · asks 11/14",
 		);
 		assert.equal(
 			firstLine(withView({ waiting: "hole" })),
-			" + 修复 checkout 失败的测试 · waiting for hole fill · fill in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for hole fill · fill in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 		);
 		assert.equal(
 			firstLine(withView({ waiting: "provider" })),
-			" … 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 		);
 	});
 
 	it("reads a paused run as ║ name · paused · elapsed", () => {
 		assert.equal(
 			firstLine(withView({ status: "paused" })),
-			" ║ 修复 checkout 失败的测试 · paused · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · paused · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 		);
 	});
 
 	it("says how long until the provider is asked again, as the view has shaped it", () => {
 		assert.equal(
 			firstLine(withView({ waiting: "provider", retryIn: "12s" })),
-			" … 修复 checkout 失败的测试 · waiting for provider · retry in 12s · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for provider · retry in 12s · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 		);
 		// A long wait keeps the shape of every duration of the panel, and the header drops what no longer fits.
 		assert.equal(
 			linesOf([withView({ waiting: "provider", retryIn: "1m 05s" })], 80)[0],
-			" … 修复 checkout 失败的测试 · waiting for provider · retry in 1m 05s · 3m 12s",
+			" Workflow 修复 checkout 失败… · waiting for provider · retry in 1m 05s · 3m 12s",
 		);
 	});
 
 	it("says nothing about a retry when every attempt of the waiting steps is due", () => {
 		assert.equal(
 			firstLine(withView({ waiting: "provider", retryIn: undefined })),
-			" … 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · asks 11/14 · round 2",
 		);
 	});
 
 	it("gives up the retry time before the name gets shorter than eight columns", () => {
 		const waiting = withView({ waiting: "provider", retryIn: "12s" });
-		// At 58 columns the retry time still fits beside a name cut to its floor.
-		assert.equal(linesOf([waiting], 58)[0], " … 修复 ch… · waiting for provider · retry in 12s · 3m 12s");
-		// At 57 it would fit only beside a shorter name, so it goes and the name keeps its columns.
-		assert.equal(linesOf([waiting], 57)[0], " … 修复 checkout 失败的… · waiting for provider · 3m 12s");
+		// At 65 columns the retry time still fits beside a name cut to its floor.
+		assert.equal(linesOf([waiting], 65)[0], " Workflow 修复 ch… · waiting for provider · retry in 12s · 3m 12s");
+		// At 64 it would fit only beside a shorter name, so it goes and the name keeps its columns.
+		assert.equal(linesOf([waiting], 64)[0], " Workflow 修复 checkout 失败的… · waiting for provider · 3m 12s");
 	});
 
 	it("leaves the retry time out of a block, like every hint of a waiting state", () => {
 		const waiting = withView({ waiting: "provider", retryIn: "12s" });
 		assert.equal(
 			linesOf([waiting, MIGRATING], 120)[0],
-			" … 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · waiting for provider · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14",
 		);
 	});
 
-	it("drops the hint of a waiting state before the name gets shorter", () => {
+	it("keeps what a run waits for at the narrowest widths, giving up the word first", () => {
 		const waiting = withView({ name: "补充 API 文档", waiting: "answer", startedAt: NOW - 48_000, elapsedMs: 48_000 });
-		assert.equal(linesOf([waiting], 80)[0], " ? 补充 API 文档 · waiting for your answer · reply in chat · 48s · phases 3/5");
-		// The elapsed time still leads, so the name gives up more: eight columns, never fewer.
-		assert.equal(linesOf([waiting], 40)[0], " ? 补充 AP… · waiting for your answer");
+		assert.equal(linesOf([waiting], 80)[0], " Workflow 补充 API 文档 · waiting for your answer · reply in chat · 48s");
+		// At 40 columns the word, the hint, and the elapsed time are gone; what the run waits for is not.
+		assert.equal(linesOf([waiting], 40)[0], " 补充 AP… · waiting for your answer");
+	});
+
+	it("keeps what a run waits for where even the shortest name leaves it no room, cut rather than gone", () => {
+		const waiting = withView({ name: "补充 API 文档", waiting: "answer", startedAt: NOW - 48_000, elapsedMs: 48_000 });
+		// At 34 columns the waiting state still shows, cut where the line ends.
+		assert.equal(linesOf([waiting], 34)[0], " 补充 AP… · waiting for your answ…");
+		assert.equal(linesOf([waiting], 22)[0], " 补充 AP… · waiting f…");
+		// The narrowest line still tells a waiting run from one that works.
+		const narrow = linesOf([waiting], 20)[0] ?? "";
+		assert.ok(narrow.includes("waiting"), narrow);
+		assert.equal(visibleWidth(narrow), 20);
 	});
 
 	it("shows the asks of a run from its first one on, done or not", () => {
 		const fresh = run({ summary: { ...SUMMARY, asks: { done: 0, total: 4 } } });
-		assert.equal(firstLine(fresh), " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 0/4 · round 2");
+		assert.equal(firstLine(fresh), " Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 0/4 · round 2");
 	});
 
 	it("keeps the hint while the name can give up columns for it, and drops it before the name reaches its floor", () => {
 		const waiting = withView({ name: "补充 API 文档", waiting: "answer", startedAt: NOW - 48_000, elapsedMs: 48_000 });
-		// At 62 columns the hint fits beside a name cut to eleven columns.
-		assert.equal(firstLine(waiting, 62), " ? 补充 API … · waiting for your answer · reply in chat · 48s");
-		// At 50 it would fit only beside a name below eight columns, so the name stays whole and the hint goes.
-		assert.equal(firstLine(waiting, 50), " ? 补充 API 文档 · waiting for your answer · 48s");
+		// At 66 columns the hint fits beside a name cut to its floor of eight columns.
+		assert.equal(firstLine(waiting, 66), " Workflow 补充 AP… · waiting for your answer · reply in chat · 48s");
+		// At 65 it would fit only beside a shorter name, so it goes and the name keeps its columns.
+		assert.equal(firstLine(waiting, 65), " Workflow 补充 API 文档 · waiting for your answer · 48s");
 	});
 
-	it("leaves no gap and no separator for a run without a name", () => {
-		assert.equal(firstLine(withView({ name: "" })), " ◉ 3m 12s · phases 3/5 · asks 11/14 · round 2");
-		assert.equal(firstLine(withView({ name: "" }), 20), " ◉ phases 3/5");
+	it("keeps the word for a run without a name, which is all the run has to say", () => {
+		assert.equal(firstLine(withView({ name: "" })), " Workflow · 3m 12s · phases 3/5 · asks 11/14 · round 2");
+		assert.equal(firstLine(withView({ name: "" }), 22), " Workflow · phases 3/5");
+		assert.equal(firstLine(withView({ name: "" }), 20), " Workflow");
 	});
 
 	it("clips a long name at its end and never below eight columns", () => {
 		const LONG_NAME = "调研每一个改动文件并确认调用方的行为是否仍然正确";
 		const long = withView({ name: LONG_NAME });
-		assert.equal(firstLine(long), ` ◉ ${LONG_NAME} · 3m 12s · phases 3/5 · asks 11/14 · round 2`);
-		assert.equal(firstLine(long, 60), ` ◉ ${LONG_NAME} · 3m 12s`);
-		assert.equal(firstLine(long, 40), " ◉ 调研每一个改动文件并确认调… · 3m 12s");
-		// Below 40 columns `phases d/t` comes first, and where it does not fit nothing after it is added.
-		assert.equal(firstLine(long, 20), " ◉ 调研每…");
+		assert.equal(firstLine(long), ` Workflow ${LONG_NAME} · 3m 12s · phases 3/5 · asks 11/14 · round 2`);
+		assert.equal(firstLine(long, 60), " Workflow 调研每一个改动文件并确认调用方的行为是否… · 3m 12s");
+		assert.equal(firstLine(long, 40), " Workflow 调研每一个改动文件并… · 3m 12s");
+		// Below 40 columns `phases d/t` comes first, and the word gives way to keep it beside the name.
+		assert.equal(firstLine(long, 20), " 调研每…");
 	});
 
 	it("keeps an emoji in a name whole, where the name is clipped and where it is not", () => {
 		const wrench = withView({ name: "🔧 修复 checkout 失败的测试用例" });
-		assert.equal(firstLine(wrench), " ◉ 🔧 修复 checkout 失败的测试用例 · 3m 12s · phases 3/5 · asks 11/14 · round 2");
-		assert.equal(firstLine(wrench, 40), " ◉ 🔧 修复 checkout 失败的测试… · 3m 12s");
-		assert.equal(firstLine(wrench, 20), " ◉ 🔧 修复…");
+		assert.equal(firstLine(wrench), " Workflow 🔧 修复 checkout 失败的测试用例 · 3m 12s · phases 3/5 · asks 11/14 · round 2");
+		assert.equal(firstLine(wrench, 40), " Workflow 🔧 修复 checkout 失… · 3m 12s");
+		assert.equal(firstLine(wrench, 20), " 🔧 修复…");
 		const emojiPhases = run({ phases: [{ ...PHASES[3], name: "🔧 修复剩余失败" }, PHASES[4]] });
 		assert.equal(linesOf([emojiPhases], 60)[1], " ◉ 🔧 修复剩余失败 ↺ → ○ 汇总并产出最终报告");
 	});
 
-	it("draws the glyph of every status in its token, though the panel only ever holds active runs", () => {
-		const glyph = (runView: Partial<RunView>): string => marked([withView(runView)], 0)[1] ?? "";
-		assert.equal(glyph({}), "accent:◉");
-		assert.equal(glyph({ status: "paused" }), "accent:║");
-		assert.equal(glyph({ waiting: "answer" }), "warning:?");
-		assert.equal(glyph({ waiting: "hole" }), "warning:+");
-		assert.equal(glyph({ waiting: "provider" }), "warning:…");
-		assert.equal(glyph({ status: "completed" }), "success:✓");
-		assert.equal(glyph({ status: "errored" }), "error:✗");
-		assert.equal(glyph({ status: "stopped", stopReason: "budget" }), "warning:!");
-		assert.equal(glyph({ status: "stopped", stopReason: "interrupted" }), "warning:!");
-		// A stop the user or the model asked for is nothing to warn about.
-		assert.equal(glyph({ status: "stopped", stopReason: "user" }), "muted:!");
-		assert.equal(glyph({ status: "stopped", stopReason: "model" }), "muted:!");
-		assert.equal(glyph({ status: "superseded" }), "muted:›");
+	it("opens with the word of the run's kind, in the token of an action, and no glyph", () => {
+		const word = (runView: Partial<RunView>): string => marked([withView(runView)], 0)[1] ?? "";
+		assert.equal(word({}), "accent:Workflow");
+		assert.equal(word({ source: { kind: "delegate", label: "/runs/effective.ts" } }), "accent:Delegation");
+		// What a run does now is spelled out after the word, never in a glyph where the word stands.
+		const glyphs = marked([withView({ waiting: "answer" })], 0)
+			.slice(0, 3)
+			.join("");
+		assert.equal(glyphs, "text: accent:Workflowtext: ");
 	});
 
 	it("says round N only while a phase repeats", () => {
 		const once = run({ phases: PHASES.map((entry) => (entry.index === 3 ? { ...entry, rounds: 1 } : entry)) });
-		assert.equal(firstLine(once), " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14");
+		assert.equal(firstLine(once), " Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14");
 	});
 
 	it("chooses the rung of the graph for the columns left of the padding, never a line cut at the edge", () => {
@@ -464,7 +780,7 @@ describe("the header of a run", () => {
 		const bare = run({ phases: [], summary: { ...SUMMARY, phasesFinished: 0, phasesTotal: 0, asks: { done: 0, total: 0 } } });
 		const lines = linesOf([bare], 120);
 		assert.deepEqual(lines.slice(0, 2), [
-			" ◉ 修复 checkout 失败的测试 · 3m 12s",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s",
 			" ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout",
 		]);
 		assertFlush(lines[2], " ↑1.2M ↓86k · $0.42 of $2.00", "/workflow", 120);
@@ -543,7 +859,7 @@ describe("the now-line of a run", () => {
 		});
 		assert.equal(
 			nowLine(waiting),
-			" ◉ fixer · bash npm test -- coupon · 1m 04s   … reviewer · waiting for provider   ║ writer · paused · 31s   +1: scout",
+			" ◉ fixer · bash npm test -- coupon   … reviewer · waiting for provider · 42s   ║ writer · paused · 31s   +1 more",
 		);
 	});
 
@@ -614,13 +930,13 @@ describe("layoutPanel with several runs", () => {
 		const { lines, omitted } = layout(THREE, 120);
 		assert.deepEqual(omitted, []);
 		assert.deepEqual(lines.slice(0, 9), [
-			" ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
 			" ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
 			" ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout",
-			" ? 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6",
+			" Workflow 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6",
 			" ✓ 读现有文档 → ◉ 更新 README 与 docs/ → ○ 校对链接",
 			" ? docs-writer asks: README 里的重试次数要改成 5 吗，还是等配置迁移完成？",
-			" ◉ 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14",
+			" Workflow 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14",
 			" ✓ 导出旧配置 → ◉ 迁移配置到新格式 ↺ → ○ 校验结果",
 			" ◉ migrator · edit config/schema.json · 31s   ║ validator · paused · 12s",
 		]);
@@ -630,9 +946,15 @@ describe("layoutPanel with several runs", () => {
 
 	it("keeps the blocks in the order in which the runs started", () => {
 		const reversed = linesOf([MIGRATING, ASKING, run()], 120);
-		assert.equal(reversed[0], " ◉ 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14");
-		assert.equal(reversed[3], " ? 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6");
-		assert.equal(reversed[6], " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2");
+		assert.equal(reversed[0], " Workflow 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14");
+		assert.equal(
+			reversed[3],
+			" Workflow 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6",
+		);
+		assert.equal(
+			reversed[6],
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
+		);
 	});
 
 	it("drops the elapsed time of the first step before it folds the steps that fit beside it", () => {
@@ -642,13 +964,16 @@ describe("layoutPanel with several runs", () => {
 	it("takes the segments of a block header in order as they fit: the usage from 96, the cost from 80", () => {
 		assert.equal(
 			linesOf(THREE, 120)[0],
-			" ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2",
 		);
-		assert.equal(linesOf(THREE, 95)[0], " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · $0.42 · asks 11/14 · round 2");
-		assert.equal(linesOf(THREE, 79)[0], " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2");
-		assert.equal(linesOf(THREE, 60)[0], " ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5");
+		assert.equal(
+			linesOf(THREE, 95)[0],
+			" Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · $0.42 · asks 11/14 · round 2",
+		);
+		assert.equal(linesOf(THREE, 79)[0], " Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2");
+		assert.equal(linesOf(THREE, 60)[0], " Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5");
 		// A block never carries the hint of a waiting state.
-		assert.equal(linesOf(THREE, 60)[3], " ? 补充 API 文档 · waiting for your answer · 48s");
+		assert.equal(linesOf(THREE, 60)[3], " Workflow 补充 API 文档 · waiting for your answer · 48s");
 	});
 
 	it("follows the tiers of the single run in the totals line and in the blocks", () => {
@@ -658,7 +983,7 @@ describe("layoutPanel with several runs", () => {
 		// Below 40 columns the graph goes and every block is two lines.
 		const narrow = linesOf(THREE, 39);
 		assert.equal(narrow.length, 7);
-		assert.equal(narrow[0], " ◉ 修复 checkout… · phases 3/5 · 3m 12s");
+		assert.equal(narrow[0], " 修复 checkout … · phases 3/5 · 3m 12s");
 		assert.equal(narrow[3], " ? docs-writer asks: README 里的重试次…");
 		assertFlush(narrow[6], " 3 running · $0.56", "/workflow", 39);
 	});
@@ -709,7 +1034,7 @@ describe("layoutPanel with more runs than fit", () => {
 		assert.equal(lines.length, 8);
 		assert.equal(lines[0], " +2 more runs · /workflow");
 		assert.deepEqual(blockNames(lines), ["run 1", "run 2"]);
-		assert.equal(lines[1], " ◉ run 1 · 1m 40s · phases 0/1 · ↑0 ↓0 · $0.42");
+		assert.equal(lines[1], " Workflow run 1 · 1m 40s · phases 0/1 · ↑0 ↓0 · $0.42");
 		assertFlush(lines[7], " 4 running · ↑0 ↓0 · $1.68", "/workflow", 120);
 		// The totals sum every active run, the ones left out included.
 		assert.deepEqual(
@@ -855,15 +1180,24 @@ const TOKEN_NUMBERS: Record<Token, number> = {
 /** A source the test moves by hand: no clock, no terminal, no store. */
 function handSource(initial: readonly PanelRun[]): {
 	source: LivePanelSource;
-	state: { runs: readonly PanelRun[]; now: number; rows: number };
+	state: { runs: readonly PanelRun[]; now: number; rows: number; expanded: boolean; key: string };
 } {
-	const state = { runs: initial as readonly PanelRun[], now: NOW, rows: 40 };
-	return { state, source: { runs: () => state.runs, now: () => state.now, rows: () => state.rows } };
+	const state = { runs: initial as readonly PanelRun[], now: NOW, rows: 40, expanded: false, key: "ctrl+o" };
+	return {
+		state,
+		source: {
+			runs: () => state.runs,
+			now: () => state.now,
+			rows: () => state.rows,
+			expanded: () => state.expanded,
+			key: () => state.key,
+		},
+	};
 }
 
 /** Every span of one line of the layout, as `token:text`, with a star for a bold span. */
-function marked(runs: readonly PanelRun[], index: number, width = 120): string[] {
-	const line = layoutPanel(runs, { width, rows: 40, now: NOW }).lines[index];
+function marked(runs: readonly PanelRun[], index: number, width = 120, expanded = false): string[] {
+	const line = layoutPanel(runs, { width, rows: 40, now: NOW, expanded }).lines[index];
 	return (line ?? []).map((piece) => `${piece.token}:${piece.text}${piece.bold ? "*" : ""}`);
 }
 
@@ -889,7 +1223,7 @@ describe("LivePanel", () => {
 	it("names the tokens of the document for every piece of the panel", () => {
 		assert.deepEqual(marked([run()], 0).slice(0, 6), [
 			"text: ",
-			"accent:◉",
+			"accent:Workflow",
 			"text: ",
 			"text:修复 checkout 失败的测试*",
 			"dim: · ",
@@ -917,12 +1251,12 @@ describe("LivePanel", () => {
 			"muted:$0.42 of $2.00",
 		]);
 		// The hint ends at the last column of 120, after what is left of the line.
-		assert.deepEqual(totals.slice(-2), [`text:${" ".repeat(68)}`, "dim:/workflow"]);
+		assert.deepEqual(totals.slice(-4), [`text:${" ".repeat(52)}`, "dim:ctrl+o expand", "dim: · ", "dim:/workflow"]);
 
 		// Alone the run says where to answer; in a block among others it does not.
 		assert.deepEqual(marked([ASKING], 0).slice(0, 10), [
 			"text: ",
-			"warning:?",
+			"accent:Workflow",
 			"text: ",
 			"text:补充 API 文档*",
 			"dim: · ",
@@ -982,27 +1316,32 @@ describe("LivePanel", () => {
 		const painted = panel.render(120);
 		assert.ok(
 			painted[0]?.startsWith(
-				"\x1b[38;5;5m \x1b[39m\x1b[38;5;1m◉\x1b[39m\x1b[38;5;5m \x1b[39m\x1b[1m\x1b[38;5;5m修复 checkout 失败的测试\x1b[39m\x1b[22m\x1b[38;5;7m · \x1b[39m\x1b[38;5;5m3m 12s\x1b[39m",
+				"\x1b[38;5;5m \x1b[39m\x1b[38;5;1mWorkflow\x1b[39m\x1b[38;5;5m \x1b[39m\x1b[1m\x1b[38;5;5m修复 checkout 失败的测试\x1b[39m\x1b[22m\x1b[38;5;7m · \x1b[39m\x1b[38;5;5m3m 12s\x1b[39m",
 			),
 			JSON.stringify(painted[0]),
 		);
 		assert.ok(painted[3]?.endsWith("\x1b[38;5;7m/workflow\x1b[39m"), JSON.stringify(painted[3]));
 	});
 
-	it("keeps its lines for the same second and paints again when the second, the width, the rows, or the runs change", () => {
+	it("keeps its lines for one frame and paints again when the frame, the width, the rows, or the runs change", () => {
 		const { source, state } = handSource([run()]);
 		const panel = new LivePanel(ESCAPES, source);
 		const first = panel.render(120);
 		assert.strictEqual(panel.render(120), first);
-		// Within the same second nothing moves.
-		state.now = NOW + 999;
-		assert.strictEqual(panel.render(120), first);
+		// The next frame of the pulse moves the glyphs of the live steps, and nothing else yet.
+		state.now = NOW + PULSE_MS;
+		const pulsed = panel.render(120);
+		assert.notStrictEqual(pulsed, first);
+		assert.ok(stripTerminalSequences(pulsed[2] ?? "").includes("◍"), JSON.stringify(pulsed[2]));
+		// The title of the run is the same line in every frame: only the steps below it move.
+		assert.equal(stripTerminalSequences(pulsed[0] ?? ""), stripTerminalSequences(first[0] ?? ""));
+		assert.equal(stripTerminalSequences(pulsed[1] ?? ""), stripTerminalSequences(first[1] ?? ""));
 		// The next second the steps are a second older. The elapsed time of the run is part of its view.
 		state.now = NOW + 1000;
 		const second = panel.render(120);
-		assert.notStrictEqual(second, first);
+		assert.notStrictEqual(second, pulsed);
 		assert.ok(stripTerminalSequences(second[2] ?? "").includes("1m 05s"), JSON.stringify(second[2]));
-		assert.equal(second[0], first[0]);
+		assert.ok(stripTerminalSequences(second[0] ?? "").includes("3m 12s · phases 3/5"), JSON.stringify(second[0]));
 		// A new array of runs is a new revision, whatever it holds.
 		state.runs = [withView({ elapsedMs: 193_000 })];
 		const third = panel.render(120);
@@ -1018,6 +1357,37 @@ describe("LivePanel", () => {
 		panel.invalidate();
 		assert.notStrictEqual(panel.render(120), short);
 		assert.strictEqual(panel.render(120), panel.render(120));
+		// The form of the panel is part of the frame: the same runs in the other form are painted again.
+		const glance = panel.render(120);
+		state.expanded = true;
+		const opened = panel.render(120);
+		assert.notStrictEqual(opened, glance);
+		assert.ok(stripTerminalSequences(opened.join("\n")).includes("ctrl+o fold"));
+		state.expanded = false;
+		assert.deepEqual(panel.render(120), glance);
+	});
+
+	it("paints again when the key the size names changes, and hands the form and the key of its source through the factory", () => {
+		const { source, state } = handSource([run()]);
+		const panel = new LivePanel(ESCAPES, source);
+		const first = panel.render(120);
+		assert.ok(stripTerminalSequences(first[3] ?? "").endsWith("ctrl+o expand · /workflow"), first[3]);
+		// The key the panel names is part of the frame: a rebound key paints the line again.
+		state.key = "ctrl+t";
+		const rebound = panel.render(120);
+		assert.notStrictEqual(rebound, first);
+		assert.ok(stripTerminalSequences(rebound[3] ?? "").endsWith("ctrl+t expand · /workflow"), rebound[3]);
+
+		// The factory hands the form and the key of the source to the panel it makes.
+		const tui = { terminal: { rows: 40 } } as unknown as TUI;
+		const opened = livePanelFactory({ ...source, expanded: () => true, key: () => "ctrl+t" })(tui, piDarkTheme()).render(120);
+		const openedLines = opened.map((line) => stripTerminalSequences(line));
+		assert.equal(openedLines.length, 10, JSON.stringify(openedLines));
+		assert.ok(openedLines.at(-1)?.endsWith("ctrl+t fold · /workflow"), JSON.stringify(openedLines.at(-1)));
+		// A source without a form of its own is the glance, whatever the panel of another source was.
+		const glance = livePanelFactory({ runs: source.runs, now: source.now, rows: source.rows })(tui, piDarkTheme()).render(120);
+		assert.equal(glance.length, 4);
+		assert.ok(stripTerminalSequences(glance[3] ?? "").endsWith("ctrl+o expand · /workflow"));
 	});
 
 	it("takes no key", () => {

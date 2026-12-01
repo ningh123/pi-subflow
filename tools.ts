@@ -158,6 +158,10 @@ export interface Engine extends SubflowCore {
 	agentDefinitions(): AgentDefinitionEntry[];
 	doctor(): Promise<DoctorLine[]>;
 	setPanel(on: boolean): void;
+	/** Sets the form of the panel: the one run then shows every live item on a line of its own, or folds back. */
+	setPanelExpanded(on: boolean): void;
+	/** Whether the user wants the live panel: `widget off` removes it until `widget on` puts it back. */
+	panelWanted?(): boolean;
 	openMonitor(): Promise<void>;
 }
 

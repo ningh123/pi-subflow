@@ -5,11 +5,22 @@ script to write, or write a short TypeScript workflow that gives several subagen
 phases, and follow all of it in the terminal.
 
 ```text
- ◉ Fix the failing checkout tests · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ Workflow Fix the failing checkout tests · 3m 12s · phases 3/5 · asks 11/14 · round 2
  ✓ Survey every changed file → ✓ Implement the fix → ✓ Check that the tests still pass → ◉ Fix the remaining failures ↺ → ○ Write the final report
  ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout
- commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                                                               /subflow
+ commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                                              ctrl+o expand · /workflow
 ```
+
+Those are the lines the panel folds back to. The one run shows its live steps from the start — a line per waiting question,
+hole, live step, and queued step, with its newest log lines under them — and `ctrl+o`, the key pi already uses to expand a tool
+result, folds it to the glance above: one key expands what the user looks at, here and in the transcript. pi keeps that key for
+itself, so the extension reads the state instead of registering it, and `/subflow widget expanded on|off` sets the panel on its
+own. A press made while no panel shows folds pi's output and leaves the form alone. While a run works the glyphs of its live
+steps pulse through `◉ ◍ ◎ ◍`, and the line that names a run opens with `Workflow` and holds still; a step that is paused, or
+waits for an answer, a hole, or the provider, does not pulse. Each step reads as its name, then what it does now — the command
+or tool call it runs, or the tail of what it thinks or writes between calls — then its elapsed time, and in the expanded form
+its tokens; the status gives way before they do. With several runs the panel keeps one compact block each, whatever the key
+says, and the monitor is where a run is opened.
 
 The sample is illustrative. pi has no subagents of its own: pi-subflow starts them as `pi` child
 processes, one per ask, each with its own conversation that it keeps from ask to ask. Every run
@@ -48,6 +59,7 @@ Review every file changed on this branch, one subagent per file, then fix what t
 | Make a workflow from a sentence | `/workflow <goal text>`; `/workflow new <name>` writes a scaffold to edit |
 | State a goal that has to be delivered | `/goal <goal text>`: the run plans the goal, carries it out, and verifies the criteria; you approve the plan first |
 | Follow runs, steer or pause a subagent, stop or resume a run | `/subflow` opens the monitor; every subcommand is listed under [Commands](#commands) |
+| Fold and expand the live panel of the one run | `ctrl+o`, the key that expands a tool result, or `/subflow widget expanded on\|off` |
 | See and author agent definitions | `/agent list`, `/agent show <name>`, `/agent create <name>`, `/agent edit <name>` |
 | Check that everything works | `/subflow doctor` |
 | Turn the live panel off | `/subflow widget off` |
@@ -87,6 +99,7 @@ one can approve a run, set `subflow.autoApprove` to `true` or the environment va
 | `/subflow save <id> <name>` | store the script of a run as a saved workflow |
 | `/subflow run <name> [<args>]` | start a saved workflow by name, with its approval first; `args` is one JSON object. A run needs a live session: one started in print mode (`pi -p`) stops when that process exits |
 | `/subflow widget on\|off` | show the live panel, or remove it |
+| `/subflow widget expanded on\|off` | open the panel of the one run, a line per live item, or fold it back to the glance |
 | `/subflow doctor` | check that a run can work here |
 | `/subflow help` | this usage |
 

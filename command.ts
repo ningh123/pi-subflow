@@ -62,6 +62,7 @@ export type SubflowCommand =
 	| { kind: "save"; runId: string; name: string }
 	| { kind: "run"; name: string; args?: string }
 	| { kind: "widget"; on: boolean }
+	| { kind: "widget-expanded"; on: boolean }
 	| { kind: "doctor" }
 	| { kind: "help" }
 	| { kind: "unknown"; args: string };
@@ -108,7 +109,7 @@ const USAGE: Readonly<Record<Argument, readonly [string, string]>> = {
 	steer: ["steer <id> <message...>", "guide the one subagent of a run while it works"],
 	save: ["save <id> <name>", "store the script of a run as a saved workflow"],
 	run: ["run <name> [<args>]", "start a saved workflow by name, with its approval first"],
-	widget: ["widget on|off", "show the live panel, or remove it"],
+	widget: ["widget on|off", "show the live panel, or remove it; `widget expanded on|off` folds and expands its one run"],
 	doctor: ["doctor", "check that a run can work here"],
 	help: ["help", "this usage"],
 };
@@ -175,8 +176,14 @@ export function parseSubflowCommand(args: string): SubflowCommand {
 			// it was typed, and refused as a usage when it is no JSON object.
 			if (second === undefined) return unknown();
 			return remainder === "" ? { kind: "run", name: second } : { kind: "run", name: second, args: remainder };
-		case "widget":
-			return rest.length === 0 && (second === "on" || second === "off") ? { kind: "widget", on: second === "on" } : unknown();
+		case "widget": {
+			if (second === "on" || second === "off") return rest.length === 0 ? { kind: "widget", on: second === "on" } : unknown();
+			// The form of the panel is a second word after `widget`: `widget expanded on` and `widget expanded off`.
+			if (second === "expanded" && rest.length === 1 && (rest[0] === "on" || rest[0] === "off")) {
+				return { kind: "widget-expanded", on: rest[0] === "on" };
+			}
+			return unknown();
+		}
 		case "doctor":
 			return second === undefined ? { kind: "doctor" } : unknown();
 		case "help":
@@ -197,7 +204,7 @@ export function parseSubflowCommand(args: string): SubflowCommand {
 export function registerSubflowCommand(pi: ExtensionAPI, engine: Engine, output: CommandOutput = commandOutputFor): void {
 	pi.registerCommand("subflow", {
 		description:
-			"Runs of this workspace: the monitor; or list, status [<id>], stop <id>, resume <id>, pause <id>, discard <id>, steer <id> <message>, save <id> <name>, run <name> [<args>], widget on|off, doctor",
+			"Runs of this workspace: the monitor; or list, status [<id>], stop <id>, resume <id>, pause <id>, discard <id>, steer <id> <message>, save <id> <name>, run <name> [<args>], widget on|off, widget expanded on|off, doctor",
 		handler: async (args, ctx) => {
 			try {
 				const lines = await runSubflow(engine, parseSubflowCommand(args), ctx, confirmOf(ctx));
@@ -261,6 +268,9 @@ async function runSubflow(engine: Engine, command: SubflowCommand, ctx: Extensio
 		case "widget":
 			engine.setPanel(command.on);
 			return [panelLine(engine, command.on, ctx.mode)];
+		case "widget-expanded":
+			engine.setPanelExpanded(command.on);
+			return [expandedLine(engine, command.on, ctx.mode)];
 		case "doctor":
 			return (await engine.doctor()).map(formatDoctorLine);
 		case "help":
@@ -415,6 +425,40 @@ function panelLine(engine: Engine, on: boolean, mode: Mode): string {
 	const going = engine.limits().activeRuns;
 	if (!on) return going > 0 ? "Live panel removed." : "Live panel off. No run goes on, so none was shown.";
 	return going > 0 ? "Live panel shown." : "Live panel on. It shows while a run goes on, and no run goes on now.";
+}
+
+/**
+ * What became of `widget expanded on|off`, as it is. The form belongs to the panel of a single run,
+ * which exists in the terminal UI alone, shows only while a run goes on, and shows at all only while
+ * the user wants it: the line follows those, so that it never announces a form nobody sees.
+ */
+function expandedLine(engine: Engine, on: boolean, mode: Mode): string {
+	if (mode !== "tui") {
+		return on
+			? "✗ The live panel exists in the terminal UI alone; nothing is shown here."
+			: "The live panel exists in the terminal UI alone; nothing is shown here.";
+	}
+	if (!engine.settings.widget) {
+		return "! The live panel stays off: `widget` is false in the subflow settings. Turn it on there to see the panel.";
+	}
+	const going = engine.limits().activeRuns;
+	// The panel shows only while the user wants it: `widget off` removed it, so the form waits for it.
+	if (engine.panelWanted?.() === false) {
+		return on
+			? "Live panel expanded from now on. It shows once `widget on` puts it back and a run goes on."
+			: "Live panel folded back to the glance. It shows once `widget on` puts it back and a run goes on.";
+	}
+	if (going === 0) {
+		return on
+			? "Live panel expanded from now on. It shows while a run goes on, and no run goes on now."
+			: "Live panel folded back to the glance. It shows while a run goes on, and no run goes on now.";
+	}
+	if (going > 1) {
+		return `The one run of the panel is ${on ? "expanded" : "folded"} from now on; with ${going} runs the panel keeps a compact block each.`;
+	}
+	return on
+		? "Live panel expanded: the one run shows every live item on a line of its own."
+		: "Live panel folded back to the glance.";
 }
 
 /** The message of an error, whatever it is. */

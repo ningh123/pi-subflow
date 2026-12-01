@@ -98,6 +98,8 @@ export interface StepView {
 	endedAt?: number;
 	/** The subagent's current tool call. */
 	activity?: string;
+	/** The tail of what the subagent writes while it makes no tool call: its thinking, or its reply. */
+	writing?: { kind: "thinking" | "text"; tail: string };
 	/** Input and output tokens of the ask. */
 	tokens?: { input: number; output: number };
 	error?: string;
@@ -418,6 +420,10 @@ export function stepViews(record: RunRecord): StepView[] {
 		startedAt: step.startedAt,
 		endedAt: step.endedAt,
 		activity: cleaned(step.activity),
+		writing:
+			step.writing === undefined
+				? undefined
+				: { kind: step.writing.kind === "thinking" ? "thinking" : "text", tail: cleanLine(step.writing.tail) },
 		tokens: step.usage === undefined ? undefined : { input: step.usage.input, output: step.usage.output },
 		error: cleaned(step.error),
 	}));

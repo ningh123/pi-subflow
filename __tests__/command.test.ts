@@ -145,6 +145,13 @@ function fakeEngine(answers: Answers = {}, settings: Partial<WorkflowSettings> =
 		agentDefinitions: recorder("agentDefinitions"),
 		doctor: recorder("doctor"),
 		setPanel: recorder("setPanel"),
+		setPanelExpanded: recorder("setPanelExpanded"),
+		/** Whether the user wants the panel: true unless the test programmes an answer, which is what a fresh engine says. */
+		panelWanted: (): boolean => {
+			calls.push({ method: "panelWanted", args: [] });
+			const programmed = answers.panelWanted;
+			return programmed === undefined ? true : (programmed as () => boolean)();
+		},
 		openMonitor: recorder("openMonitor"),
 	} satisfies Engine;
 	return { engine: engine as Engine, calls };
@@ -310,7 +317,7 @@ const USAGE_LINES = [
 	usageLine("steer <id> <message...>", "guide the one subagent of a run while it works"),
 	usageLine("save <id> <name>", "store the script of a run as a saved workflow"),
 	usageLine("run <name> [<args>]", "start a saved workflow by name, with its approval first"),
-	usageLine("widget on|off", "show the live panel, or remove it"),
+	usageLine("widget on|off", "show the live panel, or remove it; `widget expanded on|off` folds and expands its one run"),
 	usageLine("doctor", "check that a run can work here"),
 	usageLine("help", "this usage"),
 ];
@@ -787,6 +794,68 @@ describe("registerSubflowCommand", () => {
 		await printed.run("widget on", "print");
 		assert.deepEqual(printed.written, ["✗ The live panel exists in the terminal UI alone; nothing is shown here.\n"]);
 		assert.deepEqual(printed.printed(), []);
+	});
+
+	it("folds and expands the panel of the one run with widget expanded, while a run goes on, and says so as it is", async () => {
+		const going = setup({ setPanelExpanded: () => undefined, limits: LIMITS });
+		await going.run("widget expanded on");
+		await going.run("widget expanded off");
+		assert.deepEqual(going.printed(), [
+			["Live panel expanded: the one run shows every live item on a line of its own."],
+			["Live panel folded back to the glance."],
+		]);
+
+		// Several runs keep a compact block each: the form belongs to a single run, and the line says so.
+		const several = setup({ setPanelExpanded: () => undefined, limits: { ...LIMITS, activeRuns: 3 } });
+		await several.run("widget expanded on");
+		assert.deepEqual(several.printed(), [
+			["The one run of the panel is expanded from now on; with 3 runs the panel keeps a compact block each."],
+		]);
+
+		// The setting turns the panel off altogether, and outside the terminal UI there is no panel at all.
+		const hidden = setup({ setPanelExpanded: () => undefined }, { widget: false });
+		await hidden.run("widget expanded on");
+		await hidden.run("widget expanded off", "rpc");
+		assert.deepEqual(hidden.printed(), [
+			["! The live panel stays off: `widget` is false in the subflow settings. Turn it on there to see the panel."],
+			["The live panel exists in the terminal UI alone; nothing is shown here."],
+		]);
+
+		// Anything else after `widget` is a usage, and nothing is called.
+		for (const args of ["widget expanded", "widget expanded on now", "widget wider on"] as const) {
+			const refused = setup({ setPanelExpanded: () => undefined });
+			await refused.run(args);
+			assert.deepEqual(refused.calls, [], args);
+			assert.equal(refused.printed().length, 1, args);
+			assert.match(refused.printed()[0]?.[0] ?? "", /takes no/, args);
+		}
+	});
+
+	it("calls the engine with the form it prints, and says the panel shows it once it shows at all", async () => {
+		const going = setup({ setPanelExpanded: () => undefined, limits: LIMITS, panelWanted: () => true });
+		await going.run("widget expanded off");
+		await going.run("widget expanded on");
+		assert.deepEqual(
+			going.calls.filter((call) => call.method === "setPanelExpanded").map((call) => call.args),
+			[[false], [true]],
+			"the form the engine is given is the one the command printed",
+		);
+
+		// No run goes on: the form is set, and the line says when it shows.
+		const idle = setup({ setPanelExpanded: () => undefined, limits: { ...LIMITS, activeRuns: 0 }, panelWanted: () => true });
+		await idle.run("widget expanded on");
+		await idle.run("widget expanded off");
+		assert.deepEqual(idle.printed(), [
+			["Live panel expanded from now on. It shows while a run goes on, and no run goes on now."],
+			["Live panel folded back to the glance. It shows while a run goes on, and no run goes on now."],
+		]);
+
+		// The user removed the panel: the form waits for `widget on`.
+		const removed = setup({ setPanelExpanded: () => undefined, limits: LIMITS, panelWanted: () => false });
+		await removed.run("widget expanded on");
+		assert.deepEqual(removed.printed(), [
+			["Live panel expanded from now on. It shows once `widget on` puts it back and a run goes on."],
+		]);
 	});
 
 	it("writes what it prints in print mode to the standard output of the process itself, and keeps the standard output of json mode free of text", async () => {

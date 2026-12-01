@@ -114,9 +114,14 @@ function shown(paintedLines: readonly string[]): string[] {
 	return paintedLines.map((line) => stripTerminalSequences(line).replace(/\s+$/, ""));
 }
 
-/** The live panel of records on a terminal of `rows` rows. */
-function panel(records: readonly RunRecord[], width: number, rows = ROWS): string[] {
-	const panel = new LivePanel(painter, { runs: () => records.map(panelRunOf), now: () => NOW, rows: () => rows });
+/** The live panel of records on a terminal of `rows` rows, folded or expanded. */
+function panel(records: readonly RunRecord[], width: number, rows = ROWS, expanded = false): string[] {
+	const panel = new LivePanel(painter, {
+		runs: () => records.map(panelRunOf),
+		now: () => NOW,
+		rows: () => rows,
+		expanded: () => expanded,
+	});
 	return shown(panel.render(width));
 }
 
@@ -239,6 +244,7 @@ scene("dialog-120", 120, dialog(120));
 for (const width of [120, 80, 60]) {
 	scene(`one-run-${width}`, width, panel([checkoutRun()], width));
 }
+scene("one-run-expanded", 120, panel([checkoutRun()], 120, ROWS, true));
 scene("three-runs-120", 120, panel(activeRuns(), 120));
 scene(
 	"one-run-waiting",

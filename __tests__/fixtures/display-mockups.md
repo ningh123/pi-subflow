@@ -13,17 +13,21 @@ five phases, one loop, seen 3m 12s after its start.
 - **Progress at a glance.** Every surface answers in one look: which run, how far, what happens now, what waits, how long.
 - **History stays still.** Tool rows and transcript cards are records of one moment and never update; only the live panel and
   the monitor move.
-- **Compact by default.** One line per tool result, two per card; detail sits behind `app.tools.expand` or in `/workflow`.
+- **Compact by default.** One line per tool result, two per card, four for the folded live panel; detail sits behind
+  `app.tools.expand` or in `/workflow`. The live panel of the one run is the exception: its live steps are what it is for, so
+  it opens expanded and folds to the four lines behind `ctrl+o`, the key that expands a tool result.
 - **The user approves a plan, not a promise.** Before a run starts the dialog lists every phase, the command set, the model,
   the tools, MCP, the budgets, and every warning; Enter cannot start it while part of that list is out of view.
 - **The grid holds.** Nothing is wider than the terminal; strings are measured with `visibleWidth` and clipped with
   `truncateToWidth(text, width, "…")`, never sliced by `String.length`.
 - **Theme tokens only.** One set of foreground tokens serves the dark and the light theme: no `theme.appearance` branch, no raw color.
 - **Stable geometry.** Inside a width tier each screen keeps a fixed line count and a run's block in the live panel keeps its
-  size, so the editor dock moves only when a run starts, settles, or stops fitting.
+  size, so the editor dock moves only when a run starts, settles, or stops fitting — or when the user folds the panel on
+  purpose.
 - **A settled run leaves the dock.** The live panel holds active runs only. The moment a run settles it leaves the panel and
   its card enters the transcript, so nothing finished stays above the editor.
-- **The panel shows, the monitor acts.** A pi widget takes no key (pi 1.6.0), so the live panel only displays; a run is
+- **The panel shows, the monitor acts.** A pi widget takes no key (pi 1.6.0), so the live panel only displays; its form
+  follows `ctrl+o`, the key pi expands a tool result with, and `/subflow widget expanded on|off` sets it on its own. A run is
   selected, steered, paused, and resumed in `/workflow`.
 - **Model-authored text is untrusted.** Phase names, instructions, activities, log messages, and questions are stripped of
   escapes and control characters and collapsed to one line before a renderer sees them; so is everything else a run, its
@@ -65,7 +69,7 @@ Both built-in themes define every token with a lightness tuned to their appearan
 
 | Token | Carries |
 | --- | --- |
-| `accent` | `◉`, the active phase name, the selected row and its label, the tab in focus, the tool action, report tags, `primary` |
+| `accent` | `◉`, the word `Workflow` or `Delegation` a run's header opens with, the active phase name, the selected row and its label, the tab in focus, the tool action, report tags, `primary` |
 | `success`, `error` | `✓` of done phases, steps, and runs; `✗`, failed and errored names, error messages, `N failed` |
 | `warning` | `…` `?` `+`, `waiting`, `!` for a stop nobody asked for, dialog warnings, the stop confirmation, `N lines below` |
 | `text` | run names, agent names, values, commands, questions, prompts |
@@ -153,45 +157,85 @@ No single letter approves: the dialog can open while the user is typing, and a s
 
 `ctx.ui.setWidget("pi-subflow", factory)` above the editor, with a component factory so it re-measures on resize and theme
 change. pi 1.6.0 gives a widget no key and cuts a string-array widget at ten lines, so the panel is a component that only
-displays and bounds its own height. It is always expanded: there is no folded form and no key that folds it.
+displays and bounds its own height. Its folded form is the glance: four lines from 96 columns, three from 40, two below
+that. The single run opens expanded, one line per live item; `ctrl+o`, the key pi expands a tool result with, folds it to the
+glance and opens it again. pi reserves that key for itself, so the extension registers none and reads the state instead, and
+`/subflow widget expanded on|off` sets the form of the panel on its own. The key is named before `/workflow` on the last line —
+from 96 columns folded, which is the form with a totals line, and from 80 expanded — as the tool rows name the key that
+expands them.
 
-With one active run the panel is four lines from 96 columns, three from 40, two below that, never changing inside a tier.
-Below: 120, 80, and 60 columns.
+With one active run the folded panel is four lines from 96 columns, three from 40, two below that, never changing inside a
+tier. Below: 120, 80, and 60 columns.
 <!-- render: one-run-120 -->
 ```text
- ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2
  ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告
  ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout
- commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                                    /workflow
+ commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                    ctrl+o expand · /workflow
 ```
 <!-- render: one-run-80 -->
 ```text
- ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2
  ✓ 调研每个… → ✓ 实现修复 → ✓ Check tha… → ◉ 修复剩余… ↺ → ○ 汇总并产…
  ◉ fixer · bash npm test -- coupon   +3 more          $0.42 of $2.00 · /workflow
 ```
 <!-- render: one-run-60 -->
 ```text
- ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5
+ Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5
  ✓3 → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告
  ◉ fixer · bash npm test -- coupon   +3 more       /workflow
 ```
-- Line 1, the header: the run glyph (a waiting state swaps it for `…`, `?`, or `+` and adds `waiting for provider · retry in <time>`, the time left until the waiting step's next attempt,
-  `waiting for your answer · reply in chat`, or `waiting for hole fill · fill in chat`), the bold name, then segments that
-  fit in turn: elapsed, `phases done/total`, `asks done/total`, `round N` (only when a phase repeats).
+- Line 1, the header: the word of the run's kind in `accent`, `Workflow` — `Delegation` for a run that started from tasks
+  without a script — then the bold name, then segments that fit in turn: what the run waits for (`waiting for provider ·
+  retry in <time>`, the time left until the waiting step's next attempt, `waiting for your answer · reply in chat`, or
+  `waiting for hole fill · fill in chat`), elapsed, `phases done/total`, `asks done/total`, `round N` (only when a phase
+  repeats). A paused run reads `paused` in `accent` before its elapsed time, which stands still.
+  No glyph stands in front of the word, so the line reads the same in every frame; what a run does now is spelled out here
+  and on the lines below it. A line too narrow for all of it gives up the hint of a waiting state first, then the word,
+  which leaves the name where the glyph of a run used to stand: what the run waits for and the time it has been going stay.
+  A run without a name keeps the word, which is all it has.
 - Line 2 is the phase graph on one line (section 7). Line 3 is what runs now: live steps, oldest first,
   `◉ agent · activity · elapsed`; what does not fit becomes `+2: writer, scout` or `+3 more`, and a pending question always
   comes first.
-- Line 4 holds the totals with `/workflow` right-aligned. Below 96 columns `/workflow` (with the cost from 80 columns) shares
-  line 3 and the totals go; below 40 the graph line goes and `phases d/t` moves into the header.
+- Line 4 holds the totals with `ctrl+o expand` and `/workflow` right-aligned. Below 96 columns `/workflow` (with the
+  cost from 80 columns) shares line 3 and the totals go, and with them the key: the folded panel names no key under 96
+  columns. Below 40 the graph line goes and `phases d/t` moves into the header.
+
+Expanded — the form the one run opens in — the panel keeps the header and the graph and gives every waiting question, hole,
+live step, and queued step a line of its own, then the newest three log lines, oldest first, and the totals with
+`ctrl+o fold` from 80 columns. It takes no more lines than its bound, and the items that do not fit are counted on the
+line before the totals as `+N more`. Below: the run of the mockup, expanded at 120 columns.
+<!-- render: one-run-expanded -->
+```text
+ Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告
+ ◉ fixer · bash npm test -- coupon · 1m 04s · ↑12k ↓3.1k
+ ◉ reviewer · read src/checkout.ts · 42s · ↑8.2k ↓900
+ ◉ writer · edit docs/changelog.md · 31s · ↑5.1k ↓1.6k
+ ◉ scout · grep 'retryCount <' src · 18s · ↑4.8k ↓400
+ ○ fixer · queued · Verify the retry path keeps the old 3-attempt limit
+ · npm test exited 1: 3 failing (coupon, retry, lock)
+ · round 2: 1 failing (coupon)
+ · writer: session reused from ask #8
+ commands 3/3 · ↑1.2M ↓86k · $0.42 of $2.00                                                      ctrl+o fold · /workflow
+```
+- A live step reads as its name, then its status, then its metrics: `◉ agent · status · elapsed · ↑in ↓out`. The status is
+  the command or tool call it runs, or — while it calls no tool — the tail of what it thinks or writes, `thinking · …` or
+  `writing · …`. The status takes what the name and the metrics leave and is clipped there, so the elapsed time and the tokens
+  of a step always show. A paused step keeps `║` and reads `paused`, a step the provider sent away reads
+  `waiting for provider`, and a step that waits for a slot is listed under them as `○ agent · queued · instructions`.
+- The glyph of a live step pulses through `◉ ◍ ◎ ◍` while it works: the engine asks for a frame of the pulse every 150 ms,
+  and stops as soon as no glyph would move — every step paused, waiting, queued, or done, and every run settled, paused, or
+  waiting for the user or the provider. The header of a run holds a word and no glyph, so between the seconds only the glyphs
+  of the live steps move; the elapsed times move by the second.
 
 A run that waits keeps its header and says what it waits for; `retry in` is the time left until the step the provider sent away
 is asked again. Below: one run that waits for the provider, for an answer, and for the fill of a hole, at 120 columns.
 <!-- render: one-run-waiting -->
 ```text
- … 修复 checkout 失败的测试 · waiting for provider · retry in 12s · 3m 12s · phases 3/5 · asks 11/14 · round 2
- ? 修复 checkout 失败的测试 · waiting for your answer · reply in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2
- + 修复 checkout 失败的测试 · waiting for hole fill · fill in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ Workflow 修复 checkout 失败的测试 · waiting for provider · retry in 12s · 3m 12s · phases 3/5 · asks 11/14 · round 2
+ Workflow 修复 checkout 失败的测试 · waiting for your answer · reply in chat · 3m 12s · phases 3/5 · asks 11/14
+ Workflow 修复 checkout 失败的测试 · waiting for hole fill · fill in chat · 3m 12s · phases 3/5 · asks 11/14 · round 2
 ```
 
 With several active runs every active run (running, paused, or waiting) keeps its whole block of a header, the phase graph,
@@ -200,20 +244,20 @@ runs at 120 columns. The migration started before the documentation did (1m 03s 
 although the documentation is the run that waits for the user.
 <!-- render: three-runs-120 -->
 ```text
- ◉ 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2
+ Workflow 修复 checkout 失败的测试 · 3m 12s · phases 3/5 · ↑1.2M ↓86k · $0.42 · asks 11/14 · round 2
  ✓ 调研每个改动文件 → ✓ 实现修复 → ✓ Check that the tests still pass → ◉ 修复剩余失败 ↺ → ○ 汇总并产出最终报告
  ◉ fixer · bash npm test -- coupon · 1m 04s   ◉ reviewer · read src/checkout.ts · 42s   +2: writer, scout
- ◉ 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14
+ Workflow 迁移配置到新格式 · 1m 03s · phases 1/3 · ↑40k ↓5.0k · $0.11 · asks 5/14
  ✓ 导出旧配置 → ◉ 迁移配置到新格式 ↺ → ○ 校验结果
  ◉ migrator · edit config/schema.json · 31s   ║ validator · paused · 12s
- ? 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6
+ Workflow 补充 API 文档 · waiting for your answer · 48s · phases 1/3 · ↑9.1k ↓1.2k · $0.03 · asks 1/6
  ✓ 读现有文档 → ◉ 更新 README 与 docs/ → ○ 校对链接
  ? docs-writer asks: README 里的重试次数要改成 5 吗，还是等配置迁移完成？
  3 running · ↑1.3M ↓92k · $0.56                                                                                /workflow
 ```
 - A block is the single-run form with its own now-line in place of the totals: live steps oldest first, a pending question
   first (a waiting question as `? <agent> asks: <question>`, a waiting hole as `+ hole <name>: <prompt>`), and a
-  paused ask as `║ agent · paused · elapsed`. A paused run reads `║ <name> · paused · elapsed` and has no
+  paused ask as `║ agent · paused · elapsed`. A paused run reads `Workflow <name> · paused · elapsed` and has no
   live step.
 - The header of a block takes its segments in this order as they fit: the waiting state (without its hint, be it `reply in
   chat`, `fill in chat`, or `retry in <time>`), elapsed, `phases done/total`, `↑in ↓out`, `$cost`, `asks done/total`,
@@ -680,7 +724,7 @@ export interface RunSummary { run: RunView; phasesFinished: number; phasesTotal:
 | Surface | pi API | Consumes | Notes |
 | --- | --- | --- | --- |
 | Confirmation dialog | `ctx.ui.custom<"approved" \| "rejected">((tui, theme, keybindings, done) => new ConfirmDialog(plan, …))` with `blocked: { kind: "permission", message: "Start workflow run <name>?" }` | `PlanView` | Inline, no overlay, so it sits in the editor slot like pi's dialogs; RPC mode falls back to `ctx.ui.confirm(title, summary)` as `tui/confirm.ts` specifies |
-| Live panel | `ctx.ui.setWidget("pi-subflow", (tui, theme) => new LivePanel(…), { placement: "aboveEditor" })`; removed with `setWidget("pi-subflow", undefined)` | `RunSummary[]`, and per run `PhaseView[]`, `StepView[]`, `LogView[]`, `QuestionView[]`, `HoleView[]` | A factory, not a string array: pi cuts arrays at ten lines and never re-measures them. It takes no key and bounds its own height (section 4). `dispose()` stops the clock |
+| Live panel | `ctx.ui.setWidget("pi-subflow", (tui, theme) => new LivePanel(…), { placement: "aboveEditor" })`; removed with `setWidget("pi-subflow", undefined)` | `RunSummary[]`, and per run `PhaseView[]`, `StepView[]`, `LogView[]`, `QuestionView[]`, `HoleView[]` | A factory, not a string array: pi cuts arrays at ten lines and never re-measures them. The widget takes no key of its own: its form follows `ctx.ui.getToolsExpanded()`, which `ctrl+o` flips, and `/subflow widget expanded on|off` sets it on its own. It bounds its own height (section 4), and the engine asks for the frames of its pulse only while a glyph of it would move. |
 | Footer status, notifications | `ctx.ui.setStatus("pi-subflow", text)` (cleared with `undefined`) while a run waits for the user and the panel is off; `ctx.ui.notify(message, type)` for start and finish when the panel is off, and always when a run starts waiting for the user | `QuestionView`, `HoleView`, `RunView` | Plain text only: the footer strips styling |
 | `/workflow` monitor | `ctx.ui.custom<void>(… new MonitorView(…))` with `blocked: { kind: "question", message: "Workflow monitor" }` | `RunSummary[]`, `RunSnapshot` | `capturesViewportInput = true` |
 | `workflow` tool row | `renderCall(args, theme, context)` and `renderResult(result, { expanded }, theme, context)` on the tool definition, default shell | `args`, `result.details` (`status`, `phases`, `plan`, `draftPath`, `diagnostics`) | Returns `Text(text, 0, 0)`; the host `Box` supplies padding and background |
@@ -715,9 +759,9 @@ export interface RunSummary { run: RunView; phasesFinished: number; phasesTotal:
 | Superseded run | `›` in `muted` on the last list rows with a dim name, no stop or resume, dropped from the panel at once; the successor's header shows `amended from <id>` |
 | More active runs than fit | The first line of the panel reads `+N more runs · /workflow`; whole blocks stay, runs waiting for the user first and then the most recently active (section 4) |
 | A run settles | It leaves the panel and its card enters the transcript in the same update; no card when a tool call of this turn returns that settle |
-| A run is paused | `║` in `accent` in the list and in its block, and on the paused step in the table; its elapsed time stands still and `r` or `p` resumes it |
+| A run is paused | `║` in `accent` in the list and on the paused step in the table, and `paused` in `accent` before the elapsed time of its header; that time stands still and `r` or `p` resumes it |
 | A run starts outside a tool call | A started card; none when the `workflow` tool row already records the start |
-| Narrower than 40 columns | The panel drops the graph line and moves `phases d/t` into its header; the dialog and the monitor clip names first and keep title, options, and hints |
+| Narrower than 40 columns | The panel drops the graph line and moves `phases d/t` into its header, and the word of the run's kind gives way where it no longer leaves the name its eight columns; the dialog and the monitor clip names first and keep title, options, and hints |
 
 Open points before implementation:
 

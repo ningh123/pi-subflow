@@ -696,6 +696,71 @@ describe("where an error is placed", () => {
 	});
 });
 
+describe("a subagent that writes", () => {
+	it("keeps the tail of what it writes as the status of its step, until a tool call replaces it", async () => {
+		const h = await startRun(
+			['phase("work");', 'const w = agent("worker", "You work.");', 'return await w.ask("go");'].join("\n"),
+		);
+		h.runner.onAsk = () => undefined;
+		const [ask] = await h.runner.started(1);
+		ask.activity("bash npm test");
+		ask.writing("thinking", "the retry path is only used once");
+		await breathe();
+		const step = h.run.steps[0];
+		assert.deepEqual(step?.writing, { kind: "thinking", tail: "the retry path is only used once" });
+		assert.equal(step?.activity, undefined, "the tool call that came before is behind the thought");
+
+		ask.activity("read src/a.ts");
+		await breathe();
+		assert.equal(step?.writing, undefined, "a tool call ends the tail");
+		assert.equal(step?.activity, "read src/a.ts");
+
+		ask.writing("text", "done");
+		await breathe();
+		assert.deepEqual(step?.writing, { kind: "text", tail: "done" });
+		ask.say("done");
+		assert.deepEqual(await h.done, { status: "completed", value: "done" });
+	});
+
+	it("leaves no tail of the attempt a pause ended, nor of the one the provider failed, on the attempt that follows", async () => {
+		const h = await startRun(
+			['phase("work");', 'const w = agent("worker", "You work.");', 'return await w.ask("go");'].join("\n"),
+			{ random: () => 0 },
+		);
+		h.runner.onAsk = () => undefined;
+		const [ask] = await h.runner.started(1);
+		ask.writing("thinking", "half a thought");
+		await breathe();
+		assert.deepEqual(h.run.steps[0]?.writing, { kind: "thinking", tail: "half a thought" });
+		// A pause ends the child: the step says it is paused, and keeps no tail of the attempt it ended.
+		await h.driver.pause(WORKER);
+		await breathe();
+		assert.equal(h.run.steps[0]?.state, "paused");
+		assert.equal(h.run.steps[0]?.writing, undefined, "the tail a pause ended does not stay on the step");
+		const restarting = h.runner.next();
+		await h.driver.resume();
+		const again = await restarting;
+		await breathe();
+		assert.equal(h.run.steps[0]?.state, "running");
+		assert.equal(h.run.steps[0]?.writing, undefined, "the attempt after a pause starts with no tail");
+		again.writing("text", "a new reply");
+		await breathe();
+		assert.deepEqual(h.run.steps[0]?.writing, { kind: "text", tail: "a new reply" });
+		// The provider fails that attempt: the retry is another child, and shows no tail of the one before it.
+		again.fail("Transient", "HTTP 429 Too Many Requests");
+		await breathe();
+		assert.equal(h.run.steps[0]?.state, "waiting-provider");
+		const retrying = h.runner.next();
+		await h.clock.advance(1_000);
+		const retried = await retrying;
+		await breathe();
+		assert.equal(h.run.steps[0]?.state, "running");
+		assert.equal(h.run.steps[0]?.writing, undefined, "the attempt after a transient failure starts with no tail");
+		retried.say("done");
+		assert.deepEqual(await h.done, { status: "completed", value: "done" });
+	});
+});
+
 describe("what a run tells its listeners", () => {
 	it("is the record itself, at most once every 100 ms, and always once at the end", async () => {
 		const h = await startRun(

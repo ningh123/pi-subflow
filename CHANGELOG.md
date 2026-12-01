@@ -6,6 +6,28 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- The live panel opens expanded: the one run gives every waiting question, hole, live step, and queued step a line of its
+  own, with its newest log lines under them. `ctrl+o`, the key that expands a tool result, folds it back to the glance and
+  opens it again: pi reserves that key for itself, so the panel reads the state pi keeps rather than registering a key, and
+  `/subflow widget expanded on|off` sets the form of the panel on its own. Only a press the panel could see turns it: one made
+  while the panel is hidden folds pi's own output, and the form is read again when the panel shows and when a command sets it.
+  With several runs the panel keeps one compact block each, whatever the form says.
+- A step of the expanded panel reads as its name, then where it stands — the command or tool call it runs, the tail of what
+  it thinks or writes while it calls no tool, `waiting for provider`, or `paused` — and then its metrics. The status takes what
+  the name leaves and is clipped there, so the elapsed time and the tokens of a step show whole, and only where the name would
+  have no room beside them do the metrics wait for a wider line. The tail of a thought or a reply reaches the panel every 40
+  characters and at the end of its block, so it follows a long answer without flooding the run.
+- The key that folds the panel is named on its last line, before `/workflow`: from 96 columns in the folded form, which is
+  the one that carries a totals line, and from 80 in the expanded one. The key is read with the size the layout is made for,
+  so a layout says the same thing whatever the keymap holds, and a rebind repaints the line.
+- The glyphs of the live steps pulse through `◉ ◍ ◎ ◍` while they work, a frame every 150 ms. The line that names a run
+  opens with `Workflow` in `accent` — `Delegation` for a run that started from tasks without a script — and a word never
+  moves, so that line reads the same in every frame. Where the word no longer leaves the name its eight columns, it gives
+  way, and the name stands where the glyph of a run used to stand. The frames stop as soon as no glyph would move: every run
+  settled, paused, or waiting for the user or the provider, and one whose steps all wait.
+
 ## [0.1.1] - 2026-11-29
 
 Fixes found by the release CI on Linux.

@@ -58,6 +58,15 @@ afterEach(async () => {
 
 /** What one turn of the main agent consumed, as pi reports it. */
 const PARENT = { input: 12, output: 3, cacheRead: 4, cacheWrite: 0, totalTokens: 19, cost: { total: 0.5 } };
+
+/** A workflow of two asks that run together, so that the panel has two live steps to lay out. */
+const TWO_ASKS = [
+	'phase("Review")',
+	'const finder = agent("finder", "You find code.");',
+	'const reader = agent("reader", "You read code.");',
+	'const [found, read] = await Promise.all([finder.ask("Find the retry path."), reader.ask("Read the retry path.")]);',
+	"return [found, read];",
+].join("\n");
 const PARENT_TOTAL = { input: 12, output: 3, cacheRead: 4, cacheWrite: 0, cost: 0.5 };
 
 /** The directory the runs of a session are recorded in. */
@@ -189,6 +198,7 @@ describe("what the default export registers", () => {
 			"workflow_steer",
 		]);
 		assert.deepEqual([...pi.commands.keys()].sort(), ["agent", "goal", "subflow", "workflow"]);
+		assert.deepEqual([...pi.shortcuts.keys()], [], "the panel takes no key of its own: it follows `ctrl+o`, which pi keeps");
 		assert.ok(pi.renderers.has("pi-subflow-card"), "the card has its renderer");
 		assert.ok(pi.renderers.has("pi-subflow-output"), "the output of a command has its renderer");
 		assert.ok(pi.bus.listeners.has(RPC_CHANNELS.request), "the RPC server listens on the bus");
@@ -1174,6 +1184,134 @@ describe("the doctor, the panel, and the monitor", () => {
 		const hidden = dataOf(await without.createWorkflow({ name: "Hidden", origin: { kind: "script", text: ONE_ASK } })).runId;
 		assert.equal(quiet.ui.widgets.length, 0, "the setting `widget: false` leaves no panel at all");
 		await without.stop({ runId: hidden });
+	});
+
+	it("folds and expands the live panel with ctrl+o, the key pi expands its tool output with", async () => {
+		const made = await world();
+		made.runner.onAsk = () => undefined;
+		const { pi, ui } = await boot(made);
+		const started = await callTool(pi, "workflow", {
+			action: "create",
+			name: "Panel",
+			script: TWO_ASKS,
+		});
+		assert.equal(started.isError, undefined, started.text);
+		assert.equal(pi.shortcuts.size, 0, "the panel takes no key of its own: `ctrl+o` is pi's");
+		const painted = (): string[] => ui.renderWidget("pi-subflow", 120).map((line) => stripTerminalSequences(line));
+		await untilThat(() => painted().join("\n").includes("reader"), "the two steps of the asks");
+		// One run shows every live step on a line of its own from the start: `ctrl+o` folds it back to the glance.
+		const expanded = painted();
+		assert.match(expanded.join("\n"), /ctrl\+o fold/);
+		assert.equal(expanded.length, 5, JSON.stringify(expanded));
+		const finderLine = expanded.find((line) => line.includes("finder"));
+		const readerLine = expanded.find((line) => line.includes("reader"));
+		assert.ok(finderLine !== undefined && readerLine !== undefined, JSON.stringify(expanded));
+		assert.notEqual(finderLine, readerLine, "the expanded form gives each step a line of its own");
+		assert.ok(
+			expanded.some((line) => line.includes("finder · Find the retry path.")),
+			JSON.stringify(expanded),
+		);
+		assert.ok(
+			expanded.some((line) => line.includes("reader · Read the retry path.")),
+			JSON.stringify(expanded),
+		);
+		// The user presses `ctrl+o`: pi expands the tool output of its transcript, and the panel folds with it.
+		ui.toolsExpanded = true;
+		const folded = painted();
+		assert.match(folded.join("\n"), /ctrl\+o expand/);
+		// The glance packs both steps into the one now-line that ends in `/workflow`.
+		assert.equal(folded.length, 4, JSON.stringify(folded));
+		assert.equal(
+			folded.find((line) => line.includes("finder")),
+			folded.find((line) => line.includes("reader")),
+		);
+		ui.toolsExpanded = false;
+		const again = painted();
+		assert.match(again.join("\n"), /ctrl\+o fold/);
+		assert.notEqual(
+			again.find((line) => line.includes("finder")),
+			again.find((line) => line.includes("reader")),
+		);
+	});
+
+	it("asks for a frame of the pulse about every 150 ms while a step works", async () => {
+		const made = await world();
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		const runId = dataOf(await engine.createWorkflow({ name: "Pulse", origin: { kind: "script", text: ONE_ASK } })).runId;
+		await untilThat(() => made.ui.renderWidget("pi-subflow", 120).length > 0, "the panel");
+		// The step works and never settles: its glyph moves, and the panel asks for the next frame of the pulse.
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const frames = made.ui.tui.renders;
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+		const asked = made.ui.tui.renders - frames;
+		assert.ok(asked >= 8 && asked <= 22, `about a frame every 150 ms while a step works, not one a second: ${asked}`);
+		await engine.stop({ runId });
+	});
+
+	it("keeps the form a command set when the key changes while the panel is hidden", async () => {
+		const made = await world();
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		const runId = dataOf(await engine.createWorkflow({ name: "Hidden", origin: { kind: "script", text: TWO_ASKS } })).runId;
+		const painted = (): string => made.ui.renderWidget("pi-subflow", 120).join("\n");
+		await untilThat(() => painted().includes("finder"), "the steps of the asks");
+		assert.match(painted(), /ctrl\+o fold/, "the panel opens expanded");
+		// The user folds the panel, removes it, and presses the key while nothing shows: presses made while
+		// the panel is hidden fold pi's tool output, and are not replayed at the next run.
+		engine.setPanelExpanded(false);
+		assert.match(painted(), /ctrl\+o expand/);
+		engine.setPanel(false);
+		made.ui.toolsExpanded = true;
+		engine.setPanel(true);
+		assert.match(painted(), /ctrl\+o expand/, "the press made while the panel was hidden says nothing of its form");
+		// A press the panel can see still turns it.
+		made.ui.toolsExpanded = false;
+		assert.match(painted(), /ctrl\+o fold/);
+		// So does a press that came before a command set the form: it is behind that choice, not after it.
+		made.ui.toolsExpanded = true;
+		engine.setPanelExpanded(false);
+		assert.match(painted(), /ctrl\+o expand/, "the key behind the command does not undo it");
+		await engine.stop({ runId });
+	});
+
+	it("asks for no frame of the pulse while the only run waits for an answer", async () => {
+		const made = await world();
+		const engine = engineOf(made);
+		made.runner.onAsk = (ask) => ask.question("Which file?");
+		const runId = dataOf(await engine.createWorkflow({ name: "Held", origin: { kind: "script", text: ONE_ASK } })).runId;
+		const shown = (): string => made.ui.renderWidget("pi-subflow", 120).join("\n");
+		await untilThat(() => shown().includes("waiting for your answer"), "the panel to say what the run waits for");
+		// The run waits for the user: no glyph of the panel moves, so only the clock of the engine asks for a frame.
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const frames = made.ui.tui.renders;
+		await new Promise((resolve) => setTimeout(resolve, 2200));
+		const asked = made.ui.tui.renders - frames;
+		assert.ok(asked >= 1 && asked <= 4, `about one frame a second while the run waits, not one every 150 ms: ${asked}`);
+		await engine.stop({ runId });
+	});
+
+	it("asks for no frame of the pulse while the monitor covers the panel", async () => {
+		const made = await world();
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		const runId = dataOf(await engine.createWorkflow({ name: "Covered", origin: { kind: "script", text: ONE_ASK } })).runId;
+		made.ui.hold = true;
+		const opened = engine.openMonitor();
+		try {
+			await untilThat(() => made.ui.open.length === 1, "the monitor");
+			// The panel is covered: a frame of its pulse would paint nothing, and the monitor keeps its own 250 ms timer.
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			const frames = made.ui.tui.renders;
+			await new Promise((resolve) => setTimeout(resolve, 2200));
+			const asked = made.ui.tui.renders - frames;
+			assert.ok(asked >= 2, `the monitor paints on its own timer: ${asked}`);
+			assert.ok(asked <= 18, `the monitor paints on its own timer, not one frame every 150 ms of the covered panel: ${asked}`);
+		} finally {
+			made.ui.close(undefined);
+			await opened;
+		}
+		await engine.stop({ runId });
 	});
 
 	it("opens the monitor in the terminal UI, and puts what it closes with in the editor", async () => {

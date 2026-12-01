@@ -627,6 +627,57 @@ describe("subagent runner: a text reply", () => {
 		assert.equal(events.text(), "Hello world");
 	});
 
+	test("reports the tail of what the subagent thinks and of what it writes, once it makes no tool call", async () => {
+		const context = await setup({
+			instructions: "[fake:thinking:Let me look at the diff first.:I will read src/a.ts and then fix the test.]",
+		});
+
+		const { events } = await askOnce(context);
+
+		const writing = events.of("writing").flatMap((event) => (event.type === "writing" ? [event] : []));
+		assert.deepEqual([...new Set(writing.map((event) => event.kind))], ["thinking", "text"]);
+		assert.equal(
+			writing.filter((event) => event.kind === "thinking").at(-1)?.tail,
+			"Let me look at the diff first.",
+			"the whole thought is the last tail of its kind",
+		);
+		assert.equal(writing.filter((event) => event.kind === "text").at(-1)?.tail, "I will read src/a.ts and then fix the test.");
+	});
+
+	test("reports a long stream of text in steps of forty characters, not once per delta", async () => {
+		// Six deltas of ten characters: the first reports the tail, the fifth is the first to reach the step.
+		const text = "abcdefghij".repeat(6);
+		const context = await setup({ instructions: `[fake:stream:${text}]` });
+
+		const { events } = await askOnce(context);
+
+		const tails = events.of("writing").flatMap((event) => (event.type === "writing" ? [event.tail] : []));
+		assert.deepEqual(
+			tails.map((tail) => tail.length),
+			[10, 50, 60],
+			"one report for the first delta, one once forty characters gathered, and the end of the block",
+		);
+		assert.equal(tails.at(-1), text);
+	});
+
+	test("starts the tail of a later reply on its own, never on top of the one before it", async () => {
+		const context = await setup({
+			instructions: `[fake:stream:${"one ".repeat(6).trim()}] [fake:stream:${"two ".repeat(6).trim()}] [fake:tool:read:{"path":"a.ts"}] [fake:stream:${"three ".repeat(6).trim()}]`,
+		});
+
+		const { events } = await askOnce(context);
+
+		const tails = events.of("writing").flatMap((event) => (event.type === "writing" ? [event.tail] : []));
+		// Two reports of the first reply, two of the one behind it, and two of the one behind the tool call.
+		assert.deepEqual(tails.slice(2, 4), ["two two tw", "two two two two two two"]);
+		assert.deepEqual(tails.slice(4), ["three thre", "three three three three three three"]);
+		assert.equal(
+			tails.slice(2).some((tail) => tail.includes("one")),
+			false,
+			"no tail of a later reply carries the one before it",
+		);
+	});
+
 	test("adds up the usage of every assistant message, across the turns of the ask", async () => {
 		const context = await setup({ instructions: "[fake:text:first] [fake:text:second] [fake:text:third]" });
 

@@ -147,6 +147,8 @@ export interface AskUsage extends UsageTotals {
 export type AskEvent =
 	| { type: "activity"; activity: string }
 	| { type: "text"; delta: string }
+	/** The tail of what the subagent writes once it makes no tool call: its thinking, or its reply. */
+	| { type: "writing"; kind: "thinking" | "text"; tail: string }
 	| { type: "usage"; usage: AskUsage }
 	| { type: "waiting-provider"; message?: string }
 	| { type: "note"; agent: string; message: string }
@@ -2117,6 +2119,7 @@ export class RunDriver {
 		step.state = "cancelled";
 		step.endedAt = this.clock();
 		delete step.activity;
+		delete step.writing;
 		delete step.retryAt;
 		const tally = this.tallyOf(step.phase);
 		tally.active = Math.max(0, tally.active - 1);
@@ -2277,6 +2280,7 @@ export class RunDriver {
 			}
 		}
 		delete step.activity;
+		delete step.writing;
 		const tally = this.tallyOf(step.phase);
 		tally.active = Math.max(0, tally.active - 1);
 		if (call.reuse !== undefined) tally.reused++;
@@ -2987,6 +2991,9 @@ export class RunDriver {
 			ask.steered = false;
 			ask.attemptUsage = noUsage();
 			ask.step.state = "running";
+			// The child that starts now writes its own thought: what the attempt before it wrote, or what the
+			// attempt a pause ended, is behind it and must not read as the live status of this one.
+			delete ask.step.writing;
 			if (ask.freshStart) {
 				// The ask starts again after a pause: its time stands still while it was paused, and runs from here.
 				ask.step.startedAt = this.now();
@@ -3172,8 +3179,23 @@ export class RunDriver {
 			case "activity":
 				step.activity = textOf(event.activity);
 				ask.agent.activity = step.activity;
+				// A tool call is what the step does now, so the tail of what it wrote is behind it.
+				delete step.writing;
 				this.signal(ask);
 				break;
+			case "writing": {
+				const kind = event.kind === "thinking" ? "thinking" : "text";
+				const tail = textOf(event.tail);
+				if (tail !== undefined && tail !== "") {
+					step.writing = { kind, tail };
+					// The status of the step is what it writes now, not the tool call that came before it.
+					delete step.activity;
+					ask.agent.activity = `${kind} ${tail}`;
+					this.touch();
+				}
+				this.signal(ask);
+				break;
+			}
 			case "text":
 				this.signal(ask);
 				break;
@@ -3458,6 +3480,9 @@ export class RunDriver {
 			ask.openGate = open;
 		});
 		ask.step.state = "paused";
+		// What the child wrote before it was ended is not what the paused ask shows, and it does not come
+		// back as the status of the attempt a resume starts.
+		delete ask.step.writing;
 		// Its time stands still while it is paused, and runs again from where the ask starts again.
 		if (ask.clockSince !== undefined) {
 			ask.clockBeforeMs += Math.max(0, this.now() - ask.clockSince);

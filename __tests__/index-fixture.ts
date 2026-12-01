@@ -156,6 +156,13 @@ export class FakeUi {
 	customs = 0;
 	/** Whether a dialog stays open until the test closes it; one is left as approved while this is off. */
 	hold = false;
+	/** Whether pi shows the tool output of its transcript expanded; `ctrl+o` flips it, and the live panel follows. */
+	toolsExpanded = false;
+
+	/** Whether pi shows its tool output expanded; `ctx.ui.getToolsExpanded` of pi. */
+	getToolsExpanded(): boolean {
+		return this.toolsExpanded;
+	}
 	/** What `confirm` answers, in order; approved when nothing is left. */
 	readonly answers: boolean[] = [];
 	/** What `select` answers, in order; nothing when the list is empty. */
@@ -257,6 +264,7 @@ export function engineUiOf(ui: FakeUi): EngineUi {
 		notify: (message, type) => ui.notify(message, type),
 		setWidget: (key, content) => ui.setWidget(key, content),
 		setEditorText: (text) => ui.setEditorText(text),
+		getToolsExpanded: () => ui.toolsExpanded,
 	};
 }
 
@@ -355,6 +363,7 @@ const ACTION_METHODS: ReadonlySet<string> = new Set([
 export class FakePi implements EnginePi {
 	readonly tools = new Map<string, { name: string }>();
 	readonly commands = new Map<string, { description?: string }>();
+	readonly shortcuts = new Map<string, { description?: string; handler: (ctx: ExtensionContext) => Promise<void> | void }>();
 	readonly renderers = new Map<string, unknown>();
 	readonly entries: Array<{ customType: string; data: unknown }> = [];
 	readonly messages: Array<{
@@ -471,6 +480,14 @@ export class FakePi implements EnginePi {
 	registerCommand(name: string, options: { description?: string }): void {
 		this.called("registerCommand");
 		this.commands.set(name, options);
+	}
+
+	registerShortcut(
+		shortcut: string,
+		options: { description?: string; handler: (ctx: ExtensionContext) => Promise<void> | void },
+	): void {
+		this.called("registerShortcut");
+		this.shortcuts.set(shortcut, options);
 	}
 
 	registerEntryRenderer(customType: string, renderer: unknown): void {

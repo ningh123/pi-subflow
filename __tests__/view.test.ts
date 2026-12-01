@@ -465,7 +465,12 @@ describe("stepViews", () => {
 	it("carries every step with its phase as an index, its text cleaned, and its tokens", () => {
 		const steps = stepViews(
 			record({
-				steps: [ask(15, "修复剩余失败", "fix\u001b[0mer", "running", { label: "Make it\npass", activity: "bash\tnpm test" })],
+				steps: [
+					ask(15, "修复剩余失败", "fix\u001b[0mer", "running", { label: "Make it\npass", activity: "bash\tnpm test" }),
+					ask(16, "修复剩余失败", "writer", "running", {
+						writing: { kind: "thinking", tail: "the retry path\u001b[0m is used once" },
+					}),
+				],
 			}),
 		);
 		assert.deepEqual(steps, [
@@ -479,10 +484,38 @@ describe("stepViews", () => {
 				startedAt: undefined,
 				endedAt: undefined,
 				activity: "bash npm test",
+				writing: undefined,
+				tokens: undefined,
+				error: undefined,
+			},
+			{
+				id: 16,
+				kind: "ask",
+				phase: 3,
+				agent: "writer",
+				label: "Task 16 of writer",
+				state: "running",
+				startedAt: undefined,
+				endedAt: undefined,
+				activity: undefined,
+				writing: { kind: "thinking", tail: "the retry path is used once" },
 				tokens: undefined,
 				error: undefined,
 			},
 		]);
+	});
+
+	it("carries a reply a step writes as the kind text, cleaned as every other text of a step", () => {
+		const steps = stepViews(
+			record({
+				steps: [
+					ask(16, "修复剩余失败", "writer", "running", {
+						writing: { kind: "text", tail: "the retry   path\nis fine\u001b[0m" },
+					}),
+				],
+			}),
+		);
+		assert.deepEqual(steps[0]?.writing, { kind: "text", tail: "the retry path is fine" });
 	});
 
 	it("cleans the error of a step, as the agents are cleaned of theirs", () => {

@@ -72,6 +72,8 @@ export interface AskUsage extends UsageTotals {
 export type AskEvent =
 	| { type: "activity"; activity: string }
 	| { type: "text"; delta: string }
+	/** The tail of what the subagent writes once it makes no tool call: its thinking, or its reply. */
+	| { type: "writing"; kind: "thinking" | "text"; tail: string }
 	| { type: "usage"; usage: AskUsage }
 	| { type: "waiting-provider"; message?: string }
 	| { type: "note"; agent: string; message: string }
@@ -148,6 +150,10 @@ const STDERR_TAIL_LENGTH = 64 * 1024;
 
 /** How long the activity of a step is, the name of the tool included. */
 const ACTIVITY_LENGTH = 120;
+
+/** How much of what a subagent writes the panel is shown, and after how many characters a new tail is reported. */
+const WRITING_TAIL_LENGTH = 120;
+const WRITING_REPORT_CHARS = 40;
 
 /** The ids of the two commands whose answer the runner waits for. */
 const STATE_COMMAND_ID = "pi-subflow-state";
@@ -408,6 +414,8 @@ async function createTracker(
 			onFailure(listenerError);
 		}
 	};
+	// What the subagent writes once it makes no tool call, as the panel is shown it: a tool call ends it.
+	let writing: WritingTail | undefined;
 
 	function onAssistantMessage(message: AssistantMessage): void {
 		const usage: Record<string, unknown> = isRecord(message.usage) ? message.usage : {};
@@ -434,6 +442,8 @@ async function createTracker(
 
 	function onToolStart(toolName: string, args: Record<string, unknown>): void {
 		emit({ type: "activity", activity: formatActivity(toolName, args) });
+		// A tool call is what the step does now; the thought that led to it is behind it.
+		writing = undefined;
 		// The two protocol tools touch nothing in the workspace, so they decide nothing here.
 		if (PROTOCOL_TOOLS.includes(toolName)) {
 			return;
@@ -452,8 +462,24 @@ async function createTracker(
 				// A record of a known type may come in any shape a broken child makes of it; whatever it does
 				// not carry as the protocol says is ignored, the way an unknown type is.
 				const update = asRecord(event.assistantMessageEvent);
-				if (update.type === "text_delta" && typeof update.delta === "string") {
-					emit({ type: "text", delta: update.delta });
+				const kind = update.type === "thinking_delta" ? "thinking" : update.type === "text_delta" ? "text" : undefined;
+				if (kind !== undefined) {
+					const delta = textOf(update.delta);
+					if (delta === undefined) return;
+					// The reply keeps its stream of deltas, and both kinds build the tail the panel shows.
+					if (kind === "text") emit({ type: "text", delta });
+					const fresh = writing === undefined || writing.kind !== kind;
+					writing = withDelta(writing, kind, delta);
+					if (fresh || writing.unreported >= WRITING_REPORT_CHARS) {
+						writing = { ...writing, unreported: 0 };
+						emit({ type: "writing", kind: writing.kind, tail: writing.tail });
+					}
+					return;
+				}
+				// The block ended: what the last deltas added is reported before the tail would go stale.
+				if ((update.type === "text_end" || update.type === "thinking_end") && writing !== undefined && writing.unreported > 0) {
+					writing = { ...writing, unreported: 0 };
+					emit({ type: "writing", kind: writing.kind, tail: writing.tail });
 				}
 				return;
 			}
@@ -461,6 +487,8 @@ async function createTracker(
 				const message = asRecord(event.message);
 				if (message.role === "assistant") {
 					onAssistantMessage(asRecord(message) as unknown as AssistantMessage);
+					// The message ended: the block a later one starts is a tail of its own, not the end of this.
+					writing = undefined;
 				}
 				return;
 			}
@@ -473,6 +501,8 @@ async function createTracker(
 			}
 			case "auto_retry_start": {
 				const message = textOf(event.errorMessage);
+				// The attempt ended and another starts: what it wrote is not the tail of the one that comes.
+				writing = undefined;
 				emit(message === undefined ? { type: "waiting-provider" } : { type: "waiting-provider", message });
 				return;
 			}
@@ -1181,6 +1211,25 @@ async function writeStderrLog(path: string, tail: string): Promise<void> {
 	} catch {
 		// The log is for a person looking at a failed ask; an ask whose directory cannot be written keeps its outcome.
 	}
+}
+
+/**
+ * The tail of what a subagent writes, as a report of it: a delta extends the tail of its kind, and a
+ * change of kind starts a tail of its own. The tail stays on one line and keeps its last characters.
+ */
+type WritingKind = "thinking" | "text";
+
+interface WritingTail {
+	kind: WritingKind;
+	tail: string;
+	/** The characters added since the last report, so a long reply is not reported delta by delta. */
+	unreported: number;
+}
+
+function withDelta(writing: WritingTail | undefined, kind: WritingKind, delta: string): WritingTail {
+	const same = writing !== undefined && writing.kind === kind;
+	const tail = `${same ? writing.tail : ""}${delta}`.replaceAll(/\s+/g, " ").slice(-WRITING_TAIL_LENGTH);
+	return { kind, tail, unreported: (same ? writing.unreported : 0) + delta.length };
 }
 
 /** The activity of a step: the tool and what it works on, on one line and never longer than `ACTIVITY_LENGTH`. */

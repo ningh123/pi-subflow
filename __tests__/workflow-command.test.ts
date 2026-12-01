@@ -113,6 +113,7 @@ function fakeEngine(answers: Answers = {}, settings: Partial<WorkflowSettings> =
 		agentDefinitions: recorder("agentDefinitions"),
 		doctor: recorder("doctor"),
 		setPanel: recorder("setPanel"),
+		setPanelExpanded: recorder("setPanelExpanded"),
 		openMonitor: recorder("openMonitor"),
 	} satisfies Engine;
 	return { engine: engine as Engine, calls };
