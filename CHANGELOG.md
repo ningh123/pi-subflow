@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+The live panel opens expanded and folds with the key that expands a tool result.
+
 ### Added
 
 - The live panel opens expanded: the one run gives every waiting question, hole, live step, and queued step a line of its
