@@ -17,6 +17,7 @@ import {
 	noticeDelivery,
 	OUTPUT_ENTRY_TYPE,
 	questionCard,
+	remindNotice,
 	sendNotice,
 	settledCard,
 	shortSize,
@@ -1047,6 +1048,26 @@ describe("sendNotice", () => {
 
 	it("takes the `pi` object an extension receives", () => {
 		assert.equal(asTranscript(null as unknown as ExtensionAPI), null);
+	});
+});
+
+describe("remindNotice", () => {
+	it("puts a reminder line above the notice that went out, under a key of its own", () => {
+		const notice = buildNotice("question", runOf({ status: "running", questions: [questionOf()] }));
+		const again = remindNotice(notice, [notice.key]);
+
+		assert.equal(again.key, "question:q-8f2c1a4b5c6:again1");
+		assert.equal(again.kind, notice.kind);
+		assert.equal(again.text, `Reminder: the session compacted after this was announced, and it still waits.\n${notice.text}`);
+		assert.deepEqual(again.details, notice.details, "the reminder names the same question");
+		assert.equal(notice.key, "question:q-8f2c1a4b5c6", "the announcement keeps the key it went out under");
+	});
+
+	it("counts the reminders the record keeps, so a resume says each one once", () => {
+		const notice = buildNotice("hole", runOf({ status: "running", holes: [holeOf()] }));
+
+		assert.equal(remindNotice(notice, [notice.key]).key, "hole:hole#3d9a1b7c:again1");
+		assert.equal(remindNotice(notice, [notice.key, "hole:hole#3d9a1b7c:again1"]).key, "hole:hole#3d9a1b7c:again2");
 	});
 });
 

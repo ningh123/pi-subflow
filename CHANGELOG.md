@@ -6,6 +6,19 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+Notices wait out a compaction, and a waiting question or hole is said again after one.
+
+### Fixed
+
+- A notice no longer starts a turn in the middle of a compaction: pi is summarizing, and `/compact` has already aborted
+  the main turn. The engine holds the notices until the compaction ends, whichever way it ends, and leaves out the ones
+  that are news no more: a question that was answered, a hole that was filled, a run that settled or paused meanwhile. A
+  manual compaction also says again each waiting question and hole whose announcement went out before it, since the turn
+  that would have answered it may have gone with the abort. The reminder has a key of its own, kept in the record as any
+  notice key is, so a resumed run does not repeat it; an automatic compaction strands nothing, because it aborts no turn.
+
 ## [0.2.0] - 2026-12-02
 
 The live panel opens expanded and folds with the key that expands a tool result.

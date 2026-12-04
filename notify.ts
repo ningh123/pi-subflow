@@ -574,6 +574,22 @@ export function sendNotice(pi: TranscriptApi, notice: Notice, delivery: NoticeDe
 	);
 }
 
+/** The line a reminder puts above a notice that went out before a manual compaction. */
+const REMINDER = "Reminder: the session compacted after this was announced, and it still waits.";
+
+/**
+ * The notice of a question or a hole said again after a manual compaction. A `/compact` aborts the
+ * main turn, so the turn that carried the first announcement may have gone before it answered; the
+ * model is woken again, under a key of its own. The key is the first one `notified` does not hold,
+ * which keeps a reminder from going out twice after a resume.
+ */
+export function remindNotice(notice: Notice, notified: readonly string[]): Notice {
+	let count = 1;
+	let key = `${notice.key}:again${count}`;
+	while (notified.includes(key)) key = `${notice.key}:again${++count}`;
+	return { key, kind: notice.kind, text: `${REMINDER}\n${notice.text}`, details: notice.details };
+}
+
 /** What a card shows: a run that started, a run that settled, or one that waits on the user. */
 export type CardKind = "started" | "settled" | "question" | "hole";
 

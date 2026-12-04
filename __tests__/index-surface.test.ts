@@ -806,6 +806,115 @@ describe("a session shutdown", () => {
 	});
 });
 
+describe("a compaction of the session", () => {
+	/** The notices pi was handed, in order. */
+	const noticesOf = (pi: FakePi) => pi.messages.filter((message) => message.customType === NOTICE_CUSTOM_TYPE);
+
+	/** The cards of one kind in the transcript, in order. */
+	const cardsOf = (pi: FakePi, kind: string) => pi.entriesOf(CARD_ENTRY_TYPE).filter((card) => card.kind === kind);
+
+	it("holds a notice while the session compacts, so no turn starts in the middle of it", async () => {
+		const made = await world({ autoApprove: true });
+		const { pi } = await boot(made);
+		made.runner.onAsk = () => undefined;
+		const started = await request(pi.bus, "co1", "spawn", { kind: "script", name: "Compacting", script: ONE_ASK });
+		assert.equal(started.success, true, JSON.stringify(started));
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "manual", willRetry: false }, {});
+		made.runner.asks[0]?.question("Which file do you mean?");
+		await untilThat(() => cardsOf(pi, "question").length === 1, "the card of the question");
+		assert.deepEqual(noticesOf(pi), [], "nothing starts a turn while pi summarizes");
+
+		await pi.fire("session_compact", { type: "session_compact", reason: "manual" }, {});
+		await untilThat(() => noticesOf(pi).length === 1, "the question after the compaction");
+		assert.equal(noticesOf(pi)[0]?.details?.kind, "question");
+		assert.equal(noticesOf(pi)[0]?.triggerTurn, true, "the compaction is over, so the notice starts the turn");
+		assert.equal(noticesOf(pi)[0]?.deliverAs, "followUp");
+	});
+
+	it("says a question held through two overlapping compactions once, as the held notice and not as a reminder too", async () => {
+		const made = await world({ autoApprove: true });
+		const { pi } = await boot(made);
+		made.runner.onAsk = () => undefined;
+		await request(pi.bus, "co6", "spawn", { kind: "script", name: "Overlapping", script: ONE_ASK });
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "manual", willRetry: false }, {});
+		made.runner.asks[0]?.question("Which file do you mean?");
+		await untilThat(() => cardsOf(pi, "question").length === 1, "the card of the question");
+		// A second compaction begins while the notice of the question waits: its key is in the record, so
+		// the second begin remembers it, and the notice goes out once when the last compaction ends.
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "manual", willRetry: false }, {});
+		await pi.fire("session_compact", { type: "session_compact", reason: "manual" }, {});
+		assert.deepEqual(noticesOf(pi), [], "the second compaction still runs");
+
+		await pi.fire("session_compact_failed", { type: "session_compact_failed", reason: "manual", aborted: true }, {});
+		await untilThat(() => noticesOf(pi).length === 1, "the question after both compactions");
+		assert.match(noticesOf(pi)[0]?.content ?? "", /asks a question and waits/, "the announcement, and not a reminder");
+	});
+
+	it("says a question again after a manual compaction, since the turn that would have answered it was aborted", async () => {
+		const made = await world({ autoApprove: true });
+		const { pi } = await boot(made);
+		made.runner.onAsk = () => undefined;
+		const started = await request(pi.bus, "co2", "spawn", { kind: "script", name: "Stranded", script: ONE_ASK });
+		assert.equal(started.success, true, JSON.stringify(started));
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		made.runner.asks[0]?.question("Which file do you mean?");
+		await untilThat(() => noticesOf(pi).length === 1, "the question notice");
+
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "manual", willRetry: false }, {});
+		assert.equal(noticesOf(pi).length, 1, "the compaction itself says nothing");
+		await pi.fire("session_compact", { type: "session_compact", reason: "manual" }, {});
+		await untilThat(() => noticesOf(pi).length === 2, "the reminder");
+
+		const [announcement, reminder] = noticesOf(pi);
+		assert.equal(reminder?.details?.kind, "question");
+		assert.equal(reminder?.details?.questionId, announcement?.details?.questionId, "the reminder names the same question");
+		assert.match(reminder?.content ?? "", /^Reminder: /);
+		assert.ok((reminder?.content ?? "").endsWith(announcement?.content ?? ""), "the reminder says what the announcement said");
+		assert.equal(reminder?.triggerTurn, true, "the model is woken to answer it");
+	});
+
+	it("says nothing again after an automatic compaction, which aborts no turn", async () => {
+		const made = await world({ autoApprove: true });
+		const { pi } = await boot(made);
+		made.runner.onAsk = () => undefined;
+		await request(pi.bus, "co3", "spawn", { kind: "script", name: "Threshold", script: ONE_ASK });
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		made.runner.asks[0]?.question("Which file do you mean?");
+		await untilThat(() => noticesOf(pi).length === 1, "the question notice");
+
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "threshold", willRetry: false }, {});
+		await pi.fire("session_compact", { type: "session_compact", reason: "threshold" }, {});
+		assert.equal(noticesOf(pi).length, 1, "an automatic compaction strands no announcement");
+	});
+
+	it("drops a held notice that is news no more when the compaction ends", async () => {
+		const made = await world({ autoApprove: true });
+		const { pi } = await boot(made);
+		made.runner.onAsk = () => undefined;
+		const started = await request(pi.bus, "co4", "spawn", { kind: "script", name: "Outdated", script: ONE_ASK });
+		const runId = (dataOfReply(started) as { runId: string }).runId;
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+
+		await pi.fire("session_before_compact", { type: "session_before_compact", reason: "manual", willRetry: false }, {});
+		made.runner.asks[0]?.question("Which file do you mean?");
+		await untilThat(() => cardsOf(pi, "question").length === 1, "the card of the question");
+		assert.deepEqual(noticesOf(pi), [], "the question waits for the compaction to end");
+
+		await request(pi.bus, "co5", "stop", { runId });
+		await pi.fire("session_compact", { type: "session_compact", reason: "manual" }, {});
+		await untilThat(() => noticesOf(pi).some((message) => message.details?.kind === "stopped"), "the notice of the stopped run");
+		assert.equal(
+			noticesOf(pi).some((message) => message.details?.kind === "question"),
+			false,
+			"nobody waits for the question any more",
+		);
+	});
+});
+
 describe("a change of the model or of the thinking level of the session", () => {
 	it("reaches the runs that start from then on, since `/model` fires no session_start", async () => {
 		const made = await world();

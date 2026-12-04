@@ -83,6 +83,7 @@ import {
 	type NoticeKind,
 	noticeDelivery,
 	questionCard,
+	remindNotice,
 	sendNotice,
 	settledCard,
 	shortAnswer,
@@ -1102,6 +1103,20 @@ class SessionEngine implements Engine {
 	/** While the engine stops its runs because the session ends: nothing is sent to the model then. */
 	private closing = false;
 	private disposed = false;
+	/**
+	 * How many compactions of the session run at once. While one does, a notice waits: pi is busy
+	 * summarizing, and `/compact` has just aborted the main turn, so a notice would start a turn in the
+	 * middle of it. The notices go out when the last one ends, whichever way it ended.
+	 */
+	private compactions = 0;
+	/** The notices that came while the session compacted, oldest first. */
+	private readonly heldNotices: Notice[] = [];
+	/**
+	 * The announcements of waiting questions and holes that went out before a manual compaction began,
+	 * by run and notice key. Its abort may have taken the turn that would have answered them, so each
+	 * one that still waits when it ends is said again.
+	 */
+	private readonly repeats = new Map<string, { record: RunRecord; notice: Notice }>();
 	/** What the live panel reads when it renders. */
 	private panelRows = (): number => 24;
 	private readonly panelSource: LivePanelSource = {
@@ -1250,6 +1265,8 @@ class SessionEngine implements Engine {
 		this.showPanel(false);
 		this.waiters.clear();
 		this.approved.clear();
+		this.heldNotices.length = 0;
+		this.repeats.clear();
 	}
 
 	/** Stops every run that goes on as interrupted and waits until the engine is done with each. */
@@ -2654,6 +2671,44 @@ class SessionEngine implements Engine {
 	}
 
 	/**
+	 * Takes that pi begins a compaction: no notice starts a turn while one runs, since pi is busy
+	 * summarizing and a manual `/compact` has just aborted the main turn. A manual one also means the
+	 * turn that carried the announcement of a waiting question or hole may have gone with it, so that
+	 * announcement is remembered to be said again when the compaction ends.
+	 */
+	beginCompaction(reason: string): void {
+		this.compactions += 1;
+		if (reason !== "manual" || this.closing || this.disposed) return;
+		for (const live of this.active.values()) {
+			const record = live.record;
+			if (record.status !== "running") continue;
+			for (const question of record.questions) {
+				if (isPending(question)) this.rememberAnnouncement(record, "question", { question });
+			}
+			for (const hole of record.holes) {
+				if (hole.status === "waiting") this.rememberAnnouncement(record, "hole", { hole });
+			}
+		}
+	}
+
+	/**
+	 * Takes that a compaction ended, whichever way: what waited while it ran goes out, and what a manual
+	 * one may have stranded is said again. An automatic one strands nothing, since it aborts no turn.
+	 */
+	endCompaction(): void {
+		if (this.compactions > 0) this.compactions -= 1;
+		if (this.compactions > 0) return;
+		this.repeatAnnouncements(this.flushHeldNotices());
+	}
+
+	/** Remembers the announcement of a waiting question or hole, when it went out before a manual compaction began. */
+	private rememberAnnouncement(record: RunRecord, kind: "question" | "hole", extra: NoticeExtra): void {
+		const notice = this.noticeOf(kind, record, extra);
+		if (notice === undefined || !record.notified.includes(notice.key)) return;
+		this.repeats.set(`${record.id}\n${notice.key}`, { record, notice });
+	}
+
+	/**
 	 * Sends a notice to the model once: `run.notified` keeps the keys that went out. The promise resolves when the record with the key is written.
 	 */
 	private send(kind: NoticeKind, record: RunRecord, extra: NoticeExtra = {}): Promise<boolean> {
@@ -2667,15 +2722,19 @@ class SessionEngine implements Engine {
 	 */
 	private claimed(kind: NoticeKind, record: RunRecord, extra: NoticeExtra): Notice | undefined {
 		if (this.closing || this.disposed) return undefined;
-		let notice: Notice;
+		const notice = this.noticeOf(kind, record, extra);
+		if (notice === undefined || record.notified.includes(notice.key)) return undefined;
+		record.notified.push(notice.key);
+		return notice;
+	}
+
+	/** The notice of one event of a run, or `undefined` when none can be made of it. */
+	private noticeOf(kind: NoticeKind, record: RunRecord, extra: NoticeExtra): Notice | undefined {
 		try {
-			notice = buildNotice(kind, record, extra);
+			return buildNotice(kind, record, extra);
 		} catch {
 			return undefined;
 		}
-		if (record.notified.includes(notice.key)) return undefined;
-		record.notified.push(notice.key);
-		return notice;
 	}
 
 	/**
@@ -2686,12 +2745,68 @@ class SessionEngine implements Engine {
 	private deliver(notice: Notice | undefined, record: RunRecord): Promise<boolean> {
 		if (notice === undefined) return Promise.resolve(true);
 		const written = this.writeRecord(record);
+		if (this.compactions === 0) this.hand(notice);
+		else this.heldNotices.push(notice);
+		return written;
+	}
+
+	/** Hands one notice to pi, which starts a turn for it; one pi cannot take is not sent twice. */
+	private hand(notice: Notice): void {
 		try {
 			sendNotice(this.pi, notice, noticeDelivery(notice));
 		} catch {
-			// The transcript belongs to pi: a notice it cannot take is not sent twice.
+			// The transcript belongs to pi.
 		}
-		return written;
+	}
+
+	/**
+	 * Sends the notices that waited while the session compacted, leaving out the ones no longer news,
+	 * and answers the keys of the ones it sent: a reminder of the same question would be one too many.
+	 */
+	private flushHeldNotices(): ReadonlySet<string> {
+		const held = this.heldNotices.splice(0);
+		const sent = new Set<string>();
+		if (this.closing || this.disposed) return sent;
+		for (const notice of held) {
+			if (this.outdated(notice)) continue;
+			this.hand(notice);
+			sent.add(notice.key);
+		}
+		return sent;
+	}
+
+	/**
+	 * Whether a notice that waited while the session compacted is news no more: the question it names
+	 * was answered, the hole was filled, or the run it names settled or was paused meanwhile.
+	 */
+	private outdated(notice: Notice): boolean {
+		const record = this.known.get(notice.details.runId);
+		if (record === undefined) return false;
+		if (notice.kind === "stalled") return record.status !== "running" && record.status !== "paused";
+		if (notice.kind !== "question" && notice.kind !== "hole") return false;
+		if (record.status !== "running") return true;
+		if (notice.kind === "question") {
+			return !record.questions.some((question) => question.id === notice.details.questionId && isPending(question));
+		}
+		return !record.holes.some((hole) => hole.id === notice.details.holeId && hole.status === "waiting");
+	}
+
+	/**
+	 * Says again the announcements a manual compaction may have stranded, for every question and hole
+	 * that still waits, leaving out the ones that just went out from the held notices. The reminder gets
+	 * a key of its own, kept in the record as any notice key is, so a resumed run does not say it twice.
+	 */
+	private repeatAnnouncements(sent: ReadonlySet<string>): void {
+		const repeats = [...this.repeats.values()];
+		this.repeats.clear();
+		if (this.closing || this.disposed) return;
+		for (const { record, notice } of repeats) {
+			if (sent.has(notice.key) || this.outdated(notice)) continue;
+			const again = remindNotice(notice, record.notified);
+			record.notified.push(again.key);
+			void this.writeRecord(record);
+			this.hand(again);
+		}
 	}
 
 	/**
@@ -4575,6 +4690,18 @@ export function registerWorkflowExtensionWith(pi: ExtensionAPI, options: EngineO
 	});
 	pi.on("session_shutdown", async () => {
 		await slot.made?.shutdown();
+	});
+	// A compaction is a moment no notice may interrupt: pi is summarizing, and `/compact` has just
+	// aborted the main turn. The engine holds them until it ends, then says again what a manual one
+	// may have stranded: a question or a hole whose announcement went out before it.
+	pi.on("session_before_compact", (event) => {
+		slot.made?.beginCompaction(event.reason);
+	});
+	pi.on("session_compact", () => {
+		slot.made?.endCompaction();
+	});
+	pi.on("session_compact_failed", () => {
+		slot.made?.endCompaction();
 	});
 	// The model and the thinking level are read when the session starts, and a change of either is no
 	// new session: `/model` and the keybinding of the thinking level only tell of it here.
