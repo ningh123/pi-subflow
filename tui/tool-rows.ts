@@ -7,7 +7,9 @@
  * result carries, for a width in columns, so a test needs no pi. `renderCall` and `renderResult`
  * wrap them for pi: they paint with the theme pi hands in and lay the lines out again for the width
  * pi asks for. The host wraps both in its tool `Box`, which has one column of padding, so a line
- * adds none. A row records what happened when it happened: it never follows a run.
+ * adds none. A row records what happened when it happened: it never follows a run. The `details` a
+ * row reads are the ones pi keeps with the session, which an older version of the extension wrote
+ * with less: a row reads them as what may be absent, and a slot never throws on a frame.
  */
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -31,8 +33,7 @@ import {
 	span,
 } from "./format.ts";
 import { graphLine } from "./graph.ts";
-import type { RunSnapshot, RunStatus, StopReason } from "./view.ts";
-import { effectiveModel, effectiveThinking } from "./view.ts";
+import type { PlanView, RunSnapshot, RunStatus, StopReason } from "./view.ts";
 
 /** The five tools of this package. */
 export type ToolName = "workflow" | "workflow_run" | "workflow_steer" | "workflow_reply" | "workflow_delegate";
@@ -56,6 +57,8 @@ export interface ResultOptions {
 	args?: object;
 	/** The hint of the key that expands a result, as `ctrl+o to expand`; left out when it is empty. */
 	expandHint?: string;
+	/** What the result says in its text blocks, for a result whose `details` say nothing: one pi turned away before the tool ran. */
+	text?: string;
 }
 
 /** The binding that expands a tool result. */
@@ -238,6 +241,14 @@ function outcome(glyph: Span, text: string, ...facts: readonly string[]): Part {
 	};
 }
 
+/**
+ * The plan a result kept, as its row reads it. pi keeps the `details` of a result with the session, and a result kept by an
+ * older version of the extension lacks what a later one writes: the thinking level and the picks of the user. Those may be
+ * absent; everything the row read from the start is there.
+ */
+type StoredPlan = Pick<PlanView, "phases" | "agents" | "asks" | "maxConcurrency" | "mcp" | "budgets"> &
+	Partial<Pick<PlanView, "model" | "modelOverride" | "thinking" | "thinkingOverride">>;
+
 /** A run that started: `Run started` in `text` and the counts in `muted`, or the tasks of a delegation. Expanded, a workflow adds its plan. */
 function startedPart(
 	details: Extract<WorkflowToolDetails, { kind: "started" }>,
@@ -256,10 +267,13 @@ function startedPart(
 		first.push(separator(), muted(details.runId));
 		return { first, more: [] };
 	}
-	const plan = details.plan;
+	const plan: StoredPlan | undefined = details.plan;
 	if (plan === undefined) {
 		return { first: [...first, plain("Run started"), separator(), muted(details.runId)], more: [] };
 	}
+	// What an older version of the extension did not write with the plan reads as absent: the level is the one pi gives the model.
+	const model = plan.modelOverride ?? plan.model ?? "";
+	const thinking = plan.thinking ?? "";
 	first.push(plain(textOf((options.args ?? {}) as Arguments, "action") === "amend" ? "Run amended" : "Run started"));
 	for (const fact of [count("phase", plan.phases.length), count("ask", plan.asks), count("subagent", plan.agents)]) {
 		first.push(separator(), muted(fact));
@@ -268,8 +282,8 @@ function startedPart(
 	const { timeout, toolCalls, cost } = plan.budgets;
 	const settings = [
 		`concurrency ${plan.maxConcurrency}`,
-		`${effectiveModel(plan) === "" ? "the model of the session" : cleanLine(effectiveModel(plan))}${plan.modelOverride === undefined ? "" : " for every subagent, as the user chose"}`,
-		`thinking ${effectiveThinking(plan) === "" ? "default" : cleanLine(effectiveThinking(plan))}${plan.thinkingOverride === undefined ? "" : ", as the user chose"}`,
+		`${model === "" ? "the model of the session" : cleanLine(model)}${plan.modelOverride === undefined ? "" : " for every subagent, as the user chose"}`,
+		`thinking ${thinking === "" ? "default" : cleanLine(thinking)}${plan.thinkingOverride === undefined ? "" : ", as the user chose"}`,
 		`MCP ${plan.mcp ? "on" : "off"}`,
 		`budgets ${timeout.limit === undefined ? "unlimited" : `${Math.round(timeout.limit / 60_000)}m`}`,
 		`tool calls ${toolCalls.limit === undefined ? "unlimited" : `${count("call", toolCalls.limit)} per ask`}`,
@@ -410,8 +424,28 @@ function replyPart(details: WorkflowToolDetails): Part {
 	return outcome(span("success", "✓"), details.kind);
 }
 
+/**
+ * A result that came to nothing the row can read: pi turned the call away before the tool ran, its arguments failing
+ * validation, or the tool threw. It carries no `kind`, so the row says what the result says in its text, in `error`, and every
+ * line of it when expanded. A result that says nothing at all is said to have come to nothing.
+ */
+function turnedAwayPart(text: string | undefined): Part {
+	const said = (text ?? "")
+		.split("\n")
+		.map((line) => cleanLine(line))
+		.filter((line) => line !== "");
+	const first: Span[] = [span("error", "✗"), space()];
+	if (said.length === 0) {
+		return { first: [...first, span("error", "Nothing came of the call")], more: [] };
+	}
+	return { first: [...first, span("error", said[0] ?? "")], more: said.slice(1).map((line) => [plain(INDENT), plain(line)]) };
+}
+
 /** The first line of a result and what it adds when expanded. */
-function partOf(tool: ToolName, details: WorkflowToolDetails, options: ResultOptions): Part {
+function partOf(tool: ToolName, details: WorkflowToolDetails | undefined, options: ResultOptions): Part {
+	if (details?.kind === undefined) {
+		return turnedAwayPart(options.text);
+	}
 	if (details.kind === "error") {
 		return errorPart(details);
 	}
@@ -441,8 +475,10 @@ function partOf(tool: ToolName, details: WorkflowToolDetails, options: ResultOpt
  * a `toolOutput` line for the control tools, the counts of a run that started for `workflow`. What
  * the user sees expanded is left out unless `expanded` is set; the first line then ends with the
  * hint of the key that expands it. Never a line wider than the width.
+ *
+ * A result without `details` to read — no `kind`, as after pi turned the call away — is a row of its text.
  */
-export function resultRows(tool: ToolName, details: WorkflowToolDetails, options: ResultOptions): Span[][] {
+export function resultRows(tool: ToolName, details: WorkflowToolDetails | undefined, options: ResultOptions): Span[][] {
 	const { first, more } = partOf(tool, details, options);
 	const hint = options.expandHint ?? "";
 	const lines: Span[][] = options.expanded
@@ -475,9 +511,48 @@ export class SpanLines implements Component {
 	}
 }
 
+/**
+ * The component of one slot of a row. pi falls back to its own rendering only when the factory of a slot throws, not when
+ * the component it returned does on a later frame: a line that cannot be drawn from what the session kept — the result of an
+ * older version of the extension, a call pi turned away — would then take the session down each time it is opened. So a slot
+ * that cannot be drawn says so, in `error`, and the session opens; the pure functions are where such a line is caught.
+ */
+function guardedRow(
+	painter: Painter,
+	fallback: readonly Span[],
+	lines: (width: number) => readonly (readonly Span[])[],
+): SpanLines {
+	return new SpanLines((width) => {
+		try {
+			return lines(width);
+		} catch {
+			return [clipSpans(fallback, width)];
+		}
+	}, painter);
+}
+
+/** The text a result says, as pi keeps it: what its text blocks hold, one per line. */
+function resultText(result: unknown): string {
+	const blocks = (result as { content?: unknown } | null | undefined)?.content;
+	if (!Array.isArray(blocks)) {
+		return "";
+	}
+	const said: string[] = [];
+	for (const block of blocks) {
+		const { type, text } = (block ?? {}) as { type?: unknown; text?: unknown };
+		if (type === "text" && typeof text === "string") {
+			said.push(text);
+		}
+	}
+	return said.join("\n");
+}
+
 /** The `renderCall` of one of the five tools: its call row, painted with the theme pi hands in. */
 export function renderCall(tool: ToolName): NonNullable<ToolDefinition["renderCall"]> {
-	return (args, theme) => new SpanLines((width) => [callRow(tool, args as object, width)], painterOf(theme));
+	return (args, theme) =>
+		guardedRow(painterOf(theme), [span("error", "✗"), space(), plain(`The call of ${tool} cannot be drawn`)], (width) => [
+			callRow(tool, args as object, width),
+		]);
 }
 
 /**
@@ -488,15 +563,14 @@ export function renderCall(tool: ToolName): NonNullable<ToolDefinition["renderCa
 export function renderResult(tool: ToolName): NonNullable<ToolDefinition["renderResult"]> {
 	return (result, options, theme, context) => {
 		const key = stripTerminalSequences(context.keyText(EXPAND_BINDING)).trim();
-		return new SpanLines(
-			(width) =>
-				resultRows(tool, result.details as WorkflowToolDetails, {
-					width,
-					expanded: options.expanded,
-					args: context.args as object,
-					expandHint: key === "" ? "" : `${key} to expand`,
-				}),
-			painterOf(theme),
+		return guardedRow(painterOf(theme), [span("error", "✗"), space(), plain("This result cannot be drawn")], (width) =>
+			resultRows(tool, result.details as WorkflowToolDetails | undefined, {
+				width,
+				expanded: options.expanded,
+				args: context.args as object,
+				expandHint: key === "" ? "" : `${key} to expand`,
+				text: resultText(result),
+			}),
 		);
 	};
 }

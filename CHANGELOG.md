@@ -30,6 +30,17 @@ All notable changes to this project are documented in this file. The format foll
   `Thinking` fact lists the levels the definitions name, `overridden` under a pick. The extension reads
   `@earendil-works/pi-ai` for the levels a model supports, which is a peer dependency from here on.
 
+### Fixed
+
+- The expanded row of a `workflow` result that started a run reads the thinking level off the plan pi kept with the session,
+  and a result kept before this release has none: the row threw, and as pi draws a session again each time it is opened,
+  every session with such a result closed on the spot. The plan of a kept result is read with the thinking level and the
+  picks of the user as what may be absent — the row says `thinking default` — and the row of a call or a result never throws
+  on a frame: what cannot be drawn says so, in `error`, and the session opens. pi falls back to its own rendering only when
+  the factory of a slot throws, not when the component it returned does.
+- A call of one of the tools that pi turned away, its arguments failing validation, keeps no `details` to draw from. Its row
+  drew `✓` over nothing and threw; it now says what pi said of it, in `error`, and every line of it when expanded.
+
 ## [0.2.1] - 2026-12-05
 
 Notices wait out a compaction, and a waiting question or hole is said again after one.

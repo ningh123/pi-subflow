@@ -433,6 +433,69 @@ describe("resultRows", () => {
 		]);
 	});
 
+	it("reads the plan of a result kept before the thinking level was written with it: the level says default, and no pick is claimed", () => {
+		// pi keeps the details of a result with the session, and a session is drawn again each time it is opened: a result of the
+		// 0.2.1 version has no thinking level and no picks, and its row took the session down on every load.
+		const kept: PlanView = { ...PLAN };
+		delete (kept as Partial<PlanView>).thinking;
+		const details: WorkflowToolDetails = { kind: "started", runId: RUN_ID, status: "running", plan: kept };
+		assert.deepEqual(texts(resultRows("workflow", details, options(120, { expanded: true }))), [
+			"✓ Run started · 5 phases · 14 asks · 4 subagents",
+			"  ○ 调研每个改动文件 → ○ 实现修复 → ○ Check that the tests still pass → ○ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
+			"  concurrency 8 · zai-coding-cn/glm-5.3 · thinking default · MCP off · budgets 30m · tool calls unlimited · $2.00",
+		]);
+		// A level kept without the pick that chose it is the level of the run, as before.
+		const chosen: PlanView = { ...kept, modelOverride: "openai/gpt-5" };
+		assert.match(
+			texts(resultRows("workflow", { ...details, plan: chosen }, options(120, { expanded: true })))[2] ?? "",
+			/openai\/gpt-5 for every subagent, as the user chose · thinking default ·/,
+		);
+	});
+
+	it("reads a result that carries no kind, as after pi turned the call away, as what its text says in error, and as every line of it when expanded", () => {
+		const said = [
+			'Validation failed for tool "workflow_delegate":',
+			"  - tasks.0.system: unknown field",
+			"",
+			"Received arguments:",
+			"{",
+			'  "action": "run"',
+			"}",
+		].join("\n");
+		// pi keeps no details of a call it turned away: an empty object with the session, and nothing while the row is drawn.
+		for (const details of [{}, undefined] as const) {
+			const kept = details as WorkflowToolDetails | undefined;
+			const rows = resultRows("workflow_delegate", kept, options(120, { text: said }));
+			assert.deepEqual(
+				texts(rows),
+				['✗ Validation failed for tool "workflow_delegate": (ctrl+o to expand)'],
+				JSON.stringify(details),
+			);
+			assert.deepEqual(marked(rows[0] ?? []), [
+				"error:✗",
+				"text: ",
+				'error:Validation failed for tool "workflow_delegate":',
+				"dim: (ctrl+o to expand)",
+			]);
+			assert.deepEqual(
+				texts(resultRows("workflow_delegate", kept, options(120, { text: said, expanded: true }))),
+				[
+					'✗ Validation failed for tool "workflow_delegate":',
+					"  - tasks.0.system: unknown field",
+					"  Received arguments:",
+					"  {",
+					'  "action": "run"',
+					"  }",
+				],
+				JSON.stringify(details),
+			);
+		}
+		// A result that says nothing at all is said to have come to nothing, and a long text is clipped like any line.
+		assert.deepEqual(texts(resultRows("workflow", undefined, options(120))), ["✗ Nothing came of the call"]);
+		const long = resultRows("workflow", undefined, options(40, { text: "x".repeat(80) }));
+		assert.equal(visibleWidth(spanText(long[0] ?? [])), 40);
+	});
+
 	it("reads a script that does not compile as N diagnostics and nothing ran, with one line per diagnostic when expanded", () => {
 		assert.deepEqual(texts(resultRows("workflow", COMPILE_ERROR, options(120))), [`✗ 2 diagnostics · nothing ran (${HINT})`]);
 		assert.deepEqual(marked(resultRows("workflow", COMPILE_ERROR, options(120))[0] ?? []), [
@@ -754,6 +817,44 @@ describe("renderCall and renderResult", () => {
 				"</>",
 			),
 		);
+
+		it("never throw on a later frame: what nothing can be drawn from says so, and the session it is kept in opens", () => {
+			// pi falls back to its own rendering only when the factory of a slot throws; what the component throws on a frame is
+			// uncaught, and it took the session down each time it was opened.
+			const result = renderResult("workflow")(
+				{ content: [], details: { kind: "started", runId: RUN_ID, status: "running", plan: null } },
+				{ expanded: true, isPartial: false },
+				THEME,
+				contextOf(CALLS.workflow, "ctrl+o"),
+			).render(120);
+			assert.deepEqual(result, ["<error>✗</><text> </><text>This result cannot be drawn</>"]);
+			const call = renderCall("workflow")(
+				{
+					get action(): string {
+						throw new Error("kept badly");
+					},
+				},
+				THEME,
+				contextOf(CALLS.workflow, "ctrl+o"),
+			).render(120);
+			assert.deepEqual(call, ["<error>✗</><text> </><text>The call of workflow cannot be drawn</>"]);
+			// A result pi turned away, with no details, is drawn from its text: through the renderer as through the pure function.
+			const said = 'Validation failed for tool "workflow_delegate":\n  - tasks.0.system: unknown field';
+			const turnedAway = (expanded: boolean): readonly string[] =>
+				renderResult("workflow_delegate")(
+					{ content: [{ type: "text", text: said }], details: {} },
+					{ expanded, isPartial: false },
+					THEME,
+					contextOf(CALLS.workflow_delegate, "ctrl+o"),
+				).render(120);
+			assert.deepEqual(turnedAway(false), [
+				'<error>✗</><text> </><error>Validation failed for tool "workflow_delegate":</><dim> (ctrl+o to expand)</>',
+			]);
+			assert.deepEqual(turnedAway(true), [
+				'<error>✗</><text> </><error>Validation failed for tool "workflow_delegate":</>',
+				"<text>  </><text>- tasks.0.system: unknown field</>",
+			]);
+		});
 	});
 });
 

@@ -632,6 +632,19 @@ columns, the padding of the `Box` counted.
  workflow_delegate run tasks=2
  ✓ 2 tasks started in the background · wf-9b0d2e4f61aa
 ```
+**A call pi turned away.** pi validates the arguments of a call against the schema of the tool before the tool runs, and a call
+with an unknown field never reaches it: no `details` come of it, only what pi said. The row says that in `error`, and every
+line of it when expanded, where a result the tool produced has its `kind` to say what to draw. The background is
+`toolErrorBg`. Below: collapsed and expanded, at 120 columns.
+<!-- render: cards-turned-away -->
+```text
+ workflow_delegate run tasks=1
+ ✗ Validation failed for tool "workflow_delegate": (ctrl+o to expand)
+
+ workflow_delegate run tasks=1
+ ✗ Validation failed for tool "workflow_delegate":
+   - tasks.0.system: unknown field
+```
 **Started card, and delegations.** A started card is appended only for a run that starts without a tool row, which already
 records a start: one resumed or amended from the monitor, or started through the RPC surface.
 `◉ Workflow started · <name> · 5 phases · 14 asks`. A delegation uses the same cards with `Delegation` in place of `Workflow`

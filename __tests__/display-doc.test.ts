@@ -23,13 +23,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { CardData } from "../notify.ts";
+import type { WorkflowToolDetails } from "../tools.ts";
 import { CardView, cardLines, outputLines } from "../tui/cards.ts";
 import { confirmDialogFactory, type KeySource, keyText, painterOf } from "../tui/confirm.ts";
 import { paintSpans, type Span, spanText } from "../tui/format.ts";
 import { graphLine, graphRows } from "../tui/graph.ts";
 import { LivePanel } from "../tui/live-panel.ts";
 import { type MonitorSource, monitorFactory } from "../tui/monitor.ts";
-import { callRow, resultRows } from "../tui/tool-rows.ts";
+import { callRow, resultRows, type ToolName } from "../tui/tool-rows.ts";
 import type { PhaseView } from "../tui/view.ts";
 import type { RunRecord } from "../types.ts";
 import {
@@ -63,6 +64,12 @@ const ROWS = 40;
 const PICKER_ROWS = 16;
 /** The models the session offers in the mockup of the picker of the dialog. */
 const PICKER_MODELS = ["anthropic/claude-sonnet-4-5", "openai/gpt-5", "acme/fast"];
+/** The arguments of the call pi turns away in the mockup of its row: a task carries a field the tool does not take. */
+const TURNED_AWAY = {
+	action: "run",
+	async: true,
+	tasks: [{ label: "plan the demo mode", name: "demo-driver", system: "You wire the finished planner into the demo mode." }],
+};
 /** The columns the cards and the tool rows of the fixture are drawn for. */
 const CARD_COLUMNS = 120;
 /** The column of padding the host `Box` puts before every line of a tool row. */
@@ -236,10 +243,32 @@ function output(lines: readonly string[]): string[] {
 function toolRow(index: number, expanded = false): string[] {
 	const { tool, args, details } = toolRows()[index] ?? {};
 	assert.ok(tool !== undefined && args !== undefined && details !== undefined, `no tool row ${index}`);
+	return rowOfCall(tool, args, details, undefined, expanded);
+}
+
+/**
+ * The row of a call pi turned away, collapsed or expanded: pi validated the arguments against the schema of the tool and
+ * refused the call, so no `details` came of it, and the row says what pi said in its text.
+ */
+function turnedAwayRow(expanded: boolean): string[] {
+	const text = 'Validation failed for tool "workflow_delegate":\n  - tasks.0.system: unknown field';
+	return rowOfCall("workflow_delegate", TURNED_AWAY, {} as WorkflowToolDetails, text, expanded);
+}
+
+/** A tool row as the host `Box` shows it: the line of the call, then the lines of the result, each behind the padding of the `Box`. */
+function rowOfCall(
+	tool: ToolName,
+	args: object,
+	details: WorkflowToolDetails,
+	text: string | undefined,
+	expanded: boolean,
+): string[] {
 	const inner = CARD_COLUMNS - BOX_PADDING;
 	const lines = [
 		...painted([callRow(tool, args, inner)]),
-		...painted(resultRows(tool, details, { width: inner, expanded, args, expandHint: EXPAND })),
+		...painted(
+			resultRows(tool, details, { width: inner, expanded, args, expandHint: EXPAND, ...(text === undefined ? {} : { text }) }),
+		),
 	];
 	return lines.map((line) => ` ${stripTerminalSequences(line).replace(/\s+$/, "")}`);
 }
@@ -313,6 +342,7 @@ scene("cards-question-hole", 120, stacked(card(CARDS.question, false), card(CARD
 scene("cards-question-hole-expanded", 120, stacked(card(CARDS.question, true), card(CARDS.hole, true)));
 scene("cards-started", 120, stacked(card(CARDS.started, false), card({ ...CARDS.started, delegation: true, phases: 3 }, false)));
 scene("cards-control", 120, stacked(...[1, 2, 3, 4].map((index) => toolRow(index))));
+scene("cards-turned-away", 120, stacked(turnedAwayRow(false), turnedAwayRow(true)));
 
 /** The sample lines of the fixture: three graphs, each at the widths where its ladder changes. */
 const GRAPH_SAMPLES: readonly (readonly [readonly PhaseView[], readonly number[]])[] = [
