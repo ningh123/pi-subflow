@@ -239,7 +239,14 @@ export interface RunRecord {
 	/** Amend: the id of the predecessor run. */
 	importedFrom?: string;
 	resumedFrom?: string;
-	options: { maxConcurrency: number; subagentModel?: string; mcp: boolean };
+	/**
+	 * `subagentModel` is the model of a subagent that names none: what an RPC request or the settings gave the run.
+	 * `modelOverride` is the model the user chose for every subagent in the confirmation dialog, which beats
+	 * what the script, a definition file, and `subagentModel` name; no tool and no RPC request names it.
+	 * `thinkingOverride` is the thinking level the user chose there for every subagent, as they chose it: a model that
+	 * does not support it runs at the nearest level it does, as pi clamps every level to the model it runs.
+	 */
+	options: { maxConcurrency: number; subagentModel?: string; modelOverride?: string; thinkingOverride?: string; mcp: boolean };
 	limits: Limits;
 	/** The arguments the run was created with, as the script reads them as `args`. Left out when it was created without any. */
 	args?: Record<string, unknown>;

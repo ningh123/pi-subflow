@@ -76,8 +76,17 @@ The model has five tools in a normal turn:
 drafts, validates, and test-runs a definition; only you can save it.
 
 A new workflow never starts without your approval: the terminal shows every phase, the commands it
-will run, the model, the tools, and the budgets. Enter starts the run only from the end of the
-summary: a press before that jumps to the end, a press in the script view returns to the summary,
+will run, the model — the one of the run and every one the script or an agent definition names — the tools,
+and the budgets. The settings of the run stand together at the end of the summary — the concurrency, the
+tools, the budgets, and the `Model` row, which names the model every subagent runs on with the thinking
+level every subagent thinks at. One press up from `Approve and start` marks that row, and Enter on it opens
+the picker of the models your session offers, where you type to filter as in every picker of pi; the picker
+shows what there is to pick and nothing else. Pick one and every subagent runs on it,
+whatever the script, a definition, or the `subagentModel` setting names; the pick stays on the run through a
+resume and an amend. The first row of the picker, `Thinking`, opens the levels the model in effect supports,
+as pi decides them: pick one and every subagent thinks at it, whatever a definition names; a model that does
+not support the level runs at the nearest one it does, as pi clamps every level, and the view says so. Enter starts the
+run only from the end of the summary: a press before that jumps to the end, a press in the script view returns to the summary,
 and Escape rejects. A delegation runs like any other tool call. In a headless or CI session where no
 one can approve a run, set `subflow.autoApprove` to `true` or the environment variable
 `PI_SUBFLOW_AUTO_APPROVE=1` to have new runs approved automatically.
@@ -258,7 +267,14 @@ A subagent runs on the model of the session unless the script persona or an agen
 names one, and the `subagentModel` setting is the only global override. No tool takes a model
 parameter — not `workflow`, not a task of `workflow_delegate` — on purpose: the model that calls a
 tool cannot name a subagent model at call time, so no run quietly spends your balance on a model
-you did not choose.
+you did not choose. The one choice above all of them is yours: the `Model` row of the confirmation
+dialog, one press up from `Approve and start`, opens a picker in which you type to filter; the pick is
+the model every subagent of the run uses, and the run keeps it as `modelOverride`. The same holds for the
+thinking level: a subagent thinks at the level its definition names, else the level of the session, and the
+`Thinking` row of that picker picks one for every subagent of the run, kept as `thinkingOverride` as it was
+chosen — a model that does not support it runs at the nearest level it does, as pi clamps every level, which
+is why the extension reads `@earendil-works/pi-ai` for the levels a model supports. Over RPC, and wherever
+only a yes-or-no can be asked, the question names the models the script names and none can be picked.
 
 ## For other extensions
 

@@ -59,6 +59,10 @@ const DOCUMENT = new URL("./fixtures/display-mockups.md", import.meta.url);
 const LABEL = /<!-- render: ([a-z0-9-]+) -->/;
 /** The rows of the terminal a scene is drawn on unless the fixture says otherwise. */
 const ROWS = 40;
+/** The rows of the terminal the picker of the dialog is drawn on: the smallest one the dialog keeps its minimum height on. */
+const PICKER_ROWS = 16;
+/** The models the session offers in the mockup of the picker of the dialog. */
+const PICKER_MODELS = ["anthropic/claude-sonnet-4-5", "openai/gpt-5", "acme/fast"];
 /** The columns the cards and the tool rows of the fixture are drawn for. */
 const CARD_COLUMNS = 120;
 /** The column of padding the host `Box` puts before every line of a tool row. */
@@ -134,6 +138,23 @@ function dialog(width: number): string[] {
 		() => {},
 	);
 	return shown(dialog.render(width));
+}
+
+/**
+ * The dialog with its picker of models open: one press up onto the row of the model, and confirm. On a terminal of 16
+ * rows the dialog is 14 rows, and the window of the picker takes its nine lines whole, with none of the padding a taller
+ * terminal leaves under them.
+ */
+function dialogModels(): string[] {
+	const dialog = confirmDialogFactory({
+		plan: plan(),
+		highlight: (code) => code.split("\n"),
+		models: PICKER_MODELS,
+	})({ terminal: { rows: PICKER_ROWS }, requestRender() {} }, theme, keys, () => {});
+	dialog.render(120);
+	dialog.handleInput(UP);
+	dialog.handleInput(ENTER);
+	return shown(dialog.render(120));
 }
 
 const RECORDS = [...activeRuns(), ...settledRuns()];
@@ -241,6 +262,7 @@ const scene = (label: string, width: number, lines: readonly string[]): void => 
 const stacked = (...parts: readonly (readonly string[])[]): string[] => parts.flatMap((part) => [...part, ""]).slice(0, -1);
 
 scene("dialog-120", 120, dialog(120));
+scene("dialog-models-120", 120, dialogModels());
 for (const width of [120, 80, 60]) {
 	scene(`one-run-${width}`, width, panel([checkoutRun()], width));
 }

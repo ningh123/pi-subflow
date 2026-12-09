@@ -5,6 +5,8 @@ import type { CompiledScript, ScriptSource } from "../compiler/types.ts";
 import { DEFAULT_SETTINGS, type WorkflowSettings } from "../settings.ts";
 import {
 	agentViews,
+	effectiveModel,
+	effectiveThinking,
 	type PhaseView,
 	phaseViews,
 	planView,
@@ -326,6 +328,16 @@ describe("runView", () => {
 			"zai-coding-cn/glm-5.3",
 		);
 		assert.equal(runView(record(), NOW).model, "");
+		// A model the user chose for every subagent is the model of the run, over the default the record names.
+		assert.equal(
+			runView(
+				record({
+					options: { maxConcurrency: 4, subagentModel: "zai-coding-cn/glm-5.3", modelOverride: "openai/gpt-5", mcp: true },
+				}),
+				NOW,
+			).model,
+			"openai/gpt-5",
+		);
 	});
 
 	it("names a saved workflow by its name and anything else by the path of its script", () => {
@@ -794,6 +806,64 @@ describe("planView", () => {
 		]);
 		const linear = script({ phases: PHASES.map((node) => ({ ...node, successors: node.index === 4 ? [] : [node.index + 1] })) });
 		assert.deepEqual(planView(record(), { script: linear, source: SOURCE, settings: SETTINGS }).warnings, []);
+	});
+
+	it("carries the thinking level of the session and the one the user chose, and the level a definition names", () => {
+		const definitions = [
+			{ name: "reviewer", scope: "project" as const, thinking: "low" },
+			{ name: "implementer", scope: "user" as const },
+		];
+		const plain = planView(record(), { script: script(), source: SOURCE, settings: SETTINGS, definitions, thinking: "high" });
+		assert.equal(plain.thinking, "high");
+		assert.equal("thinkingOverride" in plain, false);
+		assert.equal(effectiveThinking(plain), "high");
+		// A session that names no level leaves the plan's empty, which says pi and the model decide.
+		assert.equal(planView(record(), { script: script(), source: SOURCE, settings: SETTINGS }).thinking, "");
+		// The definition carries its level, and nothing else of its file.
+		assert.deepEqual(plain.definitions, definitions);
+		// A pick is kept as it was chosen; `thinking` is the level in effect, which the engine clamps to the model.
+		const chosen = planView(record({ options: { maxConcurrency: 5, thinkingOverride: "max", mcp: false } }), {
+			script: script(),
+			source: SOURCE,
+			settings: SETTINGS,
+			definitions,
+			thinking: "high",
+		});
+		assert.equal(chosen.thinkingOverride, "max");
+		assert.equal(chosen.thinking, "high", "the view clamps nothing: the engine does, with the registry of the session");
+	});
+
+	it("lists the models the script and the definitions name, once each, and the model the user chose over them", () => {
+		const definitions = [
+			{ name: "reviewer", scope: "project" as const, model: "anthropic/claude" },
+			{ name: "implementer", scope: "user" as const },
+		];
+		const withModels = (models: string[]): CompiledScript => script({ models });
+		const plan = planView(record(), {
+			script: withModels(["openai/gpt-5", "openai/gpt-5", "acme/fast"]),
+			source: SOURCE,
+			settings: SETTINGS,
+			definitions,
+		});
+		assert.deepEqual(plan.models, [
+			{ source: "script", model: "openai/gpt-5" },
+			{ source: "script", model: "acme/fast" },
+			{ source: "definition", name: "reviewer", model: "anthropic/claude" },
+		]);
+		// The definition carries its model, and nothing else of its file, as before.
+		assert.deepEqual(plan.definitions, definitions);
+		assert.equal("modelOverride" in plan, false);
+		assert.equal(effectiveModel(plan), "", "a plan without a choice reads the model of the run, which is the session's here");
+
+		const chosen = planView(record({ options: { maxConcurrency: 5, modelOverride: "acme/chosen", mcp: false } }), {
+			script: withModels([]),
+			source: SOURCE,
+			settings: SETTINGS,
+		});
+		assert.equal(chosen.modelOverride, "acme/chosen");
+		assert.equal(chosen.model, "", "the default of the run is still read beneath the choice");
+		assert.equal(effectiveModel(chosen), "acme/chosen");
+		assert.deepEqual(planView(record(), { script: withModels([]), source: SOURCE, settings: SETTINGS }).models, []);
 	});
 
 	it("takes the limits of the record and the model of the run over the default of the settings", () => {

@@ -115,10 +115,10 @@ line built from `keyHint`. Below: 120 columns.
              npx tsc --noEmit
              git status --porcelain
  Concurrency 8 asks at a time
- Model       zai-coding-cn/glm-5.3 · MCP off
- Tools       read, bash, edit, write, grep, find, ls
+ Tools       read, bash, edit, write, grep, find, ls · MCP off
  Agents      reviewer (project), writer (user)
  Budgets     30m timeout · tool calls unlimited · $2.00 max cost
+ Model       zai-coding-cn/glm-5.3 · high
  Warning     the loop Check that the tests still pass → 修复剩余失败 has no fixed bound; only the budgets stop it
 
  ▸ Approve and start
@@ -128,30 +128,69 @@ line built from `keyHint`. Below: 120 columns.
  ↑↓ navigate  enter select  escape/ctrl+c reject  ctrl+o script
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ```
+The row of the model is one of the facts, the last of the settings of the run, and it is the one the marker reaches from the
+options: one press up from `Approve and start` marks it, and confirm on it opens the picker of models. The picker is a screen of
+its own within the dialog: it shows what there is to pick and none of the options, and its window takes the lines they had, so the
+title and the hints stay where they were. Below: the picker on a terminal of 16 rows, where the dialog is 14.
+<!-- render: dialog-models-120 -->
+```text
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Run workflow: 修复 checkout 失败的测试
+ Model for every subagent
+ Every subagent runs on the model you pick, whatever the script and the definitions name.
+
+   Thinking  high
+ ▸ Keep zai-coding-cn/glm-5.3
+   anthropic/claude-sonnet-4-5
+   openai/gpt-5
+   acme/fast
+
+
+ ↑↓ navigate  type filter  enter pick  escape/ctrl+c back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+```
 Layout rules:
 
 - Top to bottom: rule, title `Run workflow: <name>`, the source line (`draft` or `script` with the path, `saved` with the
   workflow name; a path keeps its tail), the vertical phase graph in planned form (every phase `○`, totals only), a blank
-  line, the facts, a blank line, three options, a blank line, hints, rule.
+  line, the facts — the settings of the run among them, closed by the row of the model — a blank line, three options, a blank
+  line, hints, rule. A picker of models keeps the rule, the title, the blank line, the hints, and the rule, and shows no options.
 - Facts have a 12-column label column in `muted`; values are `text`, the warning is `warning`, and a value wraps under itself;
   below 48 columns the label goes inline (`Will run: 4 subagents · …`). The command set is never folded: one line per distinct
   `world.run` command. A limit a subagent has reads `200 tool calls per ask` or `10m per ask`; with none the line reads
   `tool calls unlimited`. A run without any limit shows `Budgets  none` in `warning`. After `Tools`, a run that reads agent
   definitions has `Agents  reviewer (project), implementer (user)`, one for each with the scope it was read with, in the order
-  the script names them; a run that reads none has no `Agents` line.
+  the script names them; a run that reads none has no `Agents` line. `Tools` ends with `MCP on` or `MCP off`. After the
+  budgets, `Models` has one line per model the script or a definition names, `openai/gpt-5 · named by the script` or
+  `anthropic/claude-sonnet-4-5 · named by the definition reviewer`, ending in `overridden` where the user picked a model for
+  every subagent; a script that names none has no `Models` fact. `Thinking` has one line per definition that names a level,
+  `max · named by the definition reviewer`, ending in `overridden` under a pick; no definition naming one, no line. The `Model`
+  row closes the facts, so that everything that names a model or a level is read before it says what the run runs on, and it
+  stands with the concurrency, the tools, and the budgets as one of the settings of the run:
+  `Model       zai-coding-cn/glm-5.3 · high` — the model of the session as `the model of the session`, the model the user
+  picked once they picked one, and the level the run uses as the model in effect supports it (`· high` left out where nothing
+  names one). It is a fact like the others and the one row of them the marker stands on: marked, the glyph takes the place of
+  the padding, the label gives up a space of its own to it so that the value keeps its column, and the whole row is `accent`,
+  like an option — `▸ Model      zai-coding-cn/glm-5.3 · high`. The marked row has the lines of the row unmarked, so the summary
+  keeps its height wherever the marker stands; inline, below 48 columns, the label has no space to give and the marker pushes
+  the row one column right, the line clipped to the width.
 - The height is the summary's own height, clamped to `[14, rows - 2]`, and never changes while the dialog is open. When the
   body does not fit it scrolls as one block: `↓ 6 more` marks the cut, the hints start with `6 lines below` in `warning`,
   Enter is described as `show the rest`, and when the hints still do not fit the descriptions go
-  (`6 lines below  ↑↓/enter/escape/ctrl+o`).
+  (`6 lines below  ↑↓/enter/escape/ctrl+o`). As the marker arrives on the row of the model, and as a picker closes on it,
+  the window shows that row wherever the body was scrolled to — down to it as its last line, up to it as its first — and
+  Enter is described there as `change model`.
 
 | Action | Keys |
 | --- | --- |
-| Approve | `tui.select.confirm` on `Approve and start`, the first option. While the summary is clipped the first press scrolls to the end; only a press with everything seen starts the run |
+| Approve | `tui.select.confirm` on `Approve and start`, the row the dialog opens on, one press below the row of the model. While the summary is clipped the first press scrolls to the end; only a press with everything seen starts the run |
 | Reject | `tui.select.cancel` (escape or `ctrl+c`), or `tui.select.confirm` on `Reject`; the tool returns `status: "rejected"` and the row reads `! Rejected · nothing ran` |
 | Script view | `app.tools.expand` (`ctrl+o`), or `tui.select.confirm` on `View script`: the body becomes the script — the source is model-authored, so its escape sequences go before `highlightCode(text, "typescript")` highlights it behind a `│` gutter, at the same height; `tui.select.confirm` returns to the summary |
-| Move, scroll | `tui.select.up` and `tui.select.down` move the marker; `tui.select.pageUp` and `tui.select.pageDown` scroll the body or the script |
+| Change model | `tui.select.up` from `Approve and start` reaches the `Model` row, the last of the facts, which the window shows wherever the body was scrolled to; `tui.select.confirm` on it opens the picker: the models the session offers (`ctx.scopedModels`, else the registry), as `provider/model`, behind `Keep <what the run names>`. The picker shows its rows and none of the options — a screen of its own within the dialog, on the rows the options had. Its first row is `Thinking  <level>`, which stays whatever the filter leaves; every other key types a filter: the second line becomes `Filter  <text>` and the list narrows to the models that match, best match first, with `Keep` gone until the filter is cleared. `tui.select.confirm` on a model picks it and returns to the summary on the row of the model, marked, which then says what every subagent runs on; `tui.editor.deleteCharBackward` takes a character off the filter, and `tui.select.cancel` clears the filter or, with none, returns the same way with nothing changed. The model is kept by the run as `modelOverride`, above what a script, a definition, and `subagentModel` name |
+| Change thinking | `tui.select.confirm` on `Thinking  <level>` opens `Thinking for every subagent · <model>`: `default` first, which keeps what the definitions and the session name, then the levels the model in effect supports, as pi decides them. `tui.select.confirm` picks and returns to the picker, `tui.select.cancel` returns to the picker with nothing changed, and the row of the model says the level beside the model once the summary is back. The pick is kept as `thinkingOverride`, as it was chosen; a model that does not support it runs at the nearest level it does, as pi clamps every level, and the view says `max is not a level of openai/gpt-5 · runs at high` |
+| Move, scroll | `tui.select.up` and `tui.select.down` move the marker, from the options up onto the row of the model and no further; `tui.select.pageUp` and `tui.select.pageDown` scroll the body or the script as anywhere else, so with the marker on the row of the model the row may leave the window, until the marker arrives on it again or a picker closes on it. The script view shows no row of the model: there the marker stops on `Approve and start`, and the key of the script view, pressed on the row of the model, takes the marker down to it |
 
-No single letter approves: the dialog can open while the user is typing, and a stray key must not start a run.
+No single letter approves: the dialog can open while the user is typing, and a stray key must not start a run. Only the two pickers take a letter, and it types into their filter.
 
 ## 4. Live panel
 
@@ -511,13 +550,13 @@ row approved, collapsed and expanded, at 120 columns with the padding of the `Bo
  workflow create name="修复 checkout 失败的测试"
  ✓ Run started · 5 phases · 14 asks · 4 subagents
    ○ 调研每个改动文件 → ○ 实现修复 → ○ Check that the tests still pass → ○ 修复剩余失败 ↺ → ○ 汇总并产出最终报告
-   concurrency 8 · zai-coding-cn/glm-5.3 · MCP off · budgets 30m · tool calls unlimited · $2.00
+   concurrency 8 · zai-coding-cn/glm-5.3 · thinking high · MCP off · budgets 30m · tool calls unlimited · $2.00
    draft …ning/.pi/agent/subflow/projects/-Users-ning-Developer-ningh123-pi-subflow/drafts/fix-checkout-7f3a.workflow.ts
 ```
 The call row is the `toolTitle` bold name, the action in `accent`, and up to two identifying arguments in `muted`; an
 inline script is `script 412 chars`. The result is one line, `Run started` in `text` and the counts in `muted`, ending with
-`context.keyHint("app.tools.expand", "to expand")`. Expanded adds the planned graph, concurrency, model, MCP, budgets, and the
-draft path. A script that does not compile reads `✗ 2 diagnostics · nothing ran`, plus `line:column  message` lines when
+`context.keyHint("app.tools.expand", "to expand")`. Expanded adds the planned graph, concurrency, model, thinking level, MCP, budgets,
+and the draft path. A script that does not compile reads `✗ 2 diagnostics · nothing ran`, plus `line:column  message` lines when
 expanded. The row records the start and never follows the run.
 
 **Settled card.** Appended in the same update that takes the run out of the live panel, for every run that settles but

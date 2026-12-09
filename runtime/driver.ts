@@ -2708,7 +2708,10 @@ export class RunDriver {
 		const definition = this.definitionFor(key, request);
 		// The persona of an agent that reads a definition is the body of the definition, when the script gave no system prompt.
 		if (definition !== undefined && agent.persona === undefined) agent.persona = definition.systemPrompt;
-		const model = textOf(request.model) === "" ? (definition?.model ?? this.subagentModel()) : request.model;
+		// The model of the ask: the one the user chose for every subagent in the confirmation dialog, which
+		// beats every other; else the one the persona names, else the one of the definition, else the default of the run.
+		const chosen = textOf(request.model) === "" ? (definition?.model ?? this.subagentModel()) : request.model;
+		const model = this.run.options.modelOverride ?? chosen;
 		if (model !== undefined && agent.model === undefined) agent.model = model;
 		const reference = textOf(request.schemaRef);
 		if (reference !== "" && !Object.hasOwn(this.schemas, reference)) {
@@ -3341,6 +3344,7 @@ export class RunDriver {
 			ask.restarts > 0
 				? `${given.instructions}\n\nThe previous attempt at this task was paused. Continue from where you left off.`
 				: given.instructions;
+		const level = this.run.options.thinkingOverride ?? ask.definition?.thinking;
 		return {
 			runId: this.run.id,
 			askId: ask.id,
@@ -3365,7 +3369,10 @@ export class RunDriver {
 			cwd: ask.cwd,
 			...(given.outputPath === undefined ? {} : { outputPath: given.outputPath }),
 			...(ask.definition?.tools === undefined ? {} : { tools: ask.definition.tools }),
-			...(ask.definition?.thinking === undefined ? {} : { thinking: ask.definition.thinking }),
+			// The thinking level of the ask: the one the user chose for every subagent in the confirmation dialog, which
+			// beats the definition; else the one the definition names, else the level of the session. The child clamps
+			// the level to its model, as pi does, so a level the model does not support runs at the nearest one it does.
+			...(level === undefined ? {} : { thinking: level }),
 			...(session.model === undefined ? {} : { defaultModel: session.model }),
 			...(session.thinking === undefined ? {} : { defaultThinking: session.thinking }),
 			trusted: session.trusted,

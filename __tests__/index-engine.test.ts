@@ -10,12 +10,13 @@ import { existsSync, linkSync, readdirSync } from "node:fs";
 import { access, appendFile, chmod, mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { type KeyId, stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { EngineContext, EngineResult } from "../index.ts";
 import { CARD_ENTRY_TYPE, NOTICE_CUSTOM_TYPE } from "../notify.ts";
 import { agentKey } from "../runtime/keys.ts";
 import { compiledPath, draftsDir, effectivePath, originalPath, projectDir, projectKey, runsDir } from "../store/paths.ts";
 import { readRun, writeRun } from "../store/runs.ts";
+import type { KeySource } from "../tui/confirm.ts";
 import type { AgentRecord, RunRecord } from "../types.ts";
 import { FakeClock } from "./fixtures/driver-harness.ts";
 import {
@@ -24,9 +25,11 @@ import {
 	engineContextOf,
 	engineOf,
 	engineUiOf,
+	type FakeUi,
 	gitIn,
 	IN_A_WORKTREE,
 	isAlive,
+	LADDER,
 	makeRepository,
 	makeWorld,
 	ONE_ASK,
@@ -34,6 +37,35 @@ import {
 	untilThat,
 	type World,
 } from "./index-fixture.ts";
+
+/** A workflow whose persona names a model, which the run would use unless the user chose one for all. */
+const NAMED_MODEL = [
+	'phase("Review")',
+	'const reviewer = agent("reviewer", { system: "You review code.", model: "openai/gpt-5" });',
+	'const answer = await reviewer.ask("Review the change.");',
+	"return answer;",
+].join("\n");
+
+/** The keys pi binds by default to the bindings the confirmation dialog reads, named as the dialog is pressed. */
+const DIALOG_BINDINGS: Record<string, KeyId[]> = {
+	"tui.select.up": ["up"],
+	"tui.select.down": ["down"],
+	"tui.select.confirm": ["enter"],
+	"tui.select.cancel": ["escape"],
+};
+const DIALOG_KEYS: KeySource = {
+	getKeys: (keybinding) => DIALOG_BINDINGS[keybinding] ?? [],
+	matches: (data, keybinding) => (DIALOG_BINDINGS[keybinding] ?? []).some((key) => key === data),
+};
+/** What the test presses, which is the key itself: the fake keys match the name of a key, not its escape sequence. */
+const PRESS = { down: "down", up: "up", enter: "enter", escape: "escape" } as const;
+
+/** Presses `keys` on the dialog that is on top, as the terminal would hand them to the component. */
+function press(ui: FakeUi, ...keys: readonly string[]): void {
+	const component = ui.open.at(-1)?.component as unknown as { handleInput(data: string): void } | undefined;
+	assert.ok(component !== undefined, "a dialog is open");
+	for (const key of keys) component.handleInput(key);
+}
 
 const worlds: World[] = [];
 
@@ -345,6 +377,206 @@ describe("a run from an inline script in the terminal UI", () => {
 		assert.equal(made.runner.asks.length, 0);
 		assert.equal(made.pi.messages.length, 0);
 		assert.equal(made.ui.widgets.length, 0);
+	});
+
+	it("lets the user pick a model for every subagent in the dialog, which beats what the script names and stays on the run", async () => {
+		const made = await world();
+		made.facts.offered = ["openai/gpt-5", "acme/fast"];
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		made.ui.hold = true;
+		made.ui.keys = DIALOG_KEYS;
+		const starting = engine.createWorkflow({ name: "Review the change", origin: { kind: "script", text: NAMED_MODEL } });
+		await untilThat(() => made.ui.open.length === 1, "the confirmation dialog");
+		// The summary says what the script names before anything asks the user, and the row of the model, the last of the facts, the model of the run.
+		const summary = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(summary, / Models {6}openai\/gpt-5 · named by the script/);
+		assert.match(summary, / Tools {7}read, bash, edit, write, grep, find, ls · MCP off/);
+		assert.match(summary, / Model {7}the model of the session\n/);
+		// One press up from Approve and start reaches the row of the model; confirm opens the picker, where a typed filter
+		// narrows the list to the model wanted and confirm picks it. The picker shows none of the options, and the marker
+		// returns to the row of the model.
+		press(made.ui, PRESS.up, PRESS.enter);
+		const picker = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(picker, /Keep openai\/gpt-5/);
+		assert.match(picker, /acme\/fast/);
+		assert.doesNotMatch(picker, /Approve and start|View script/);
+		press(made.ui, "a", "c", "m", PRESS.enter);
+		const chosen = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(chosen, /▸ Model {6}acme\/fast\n/);
+		assert.match(chosen, /openai\/gpt-5 · named by the script · overridden/);
+		// One press down is the row that approves.
+		press(made.ui, PRESS.down, PRESS.enter);
+
+		const started = await starting;
+		assert.ok(started.ok, `the run starts: ${JSON.stringify(started)}`);
+		assert.equal(started.data.plan?.modelOverride, "acme/fast");
+		const record = await readRun(runsDirectoryOf(made), started.data.runId);
+		assert.equal(record?.options.modelOverride, "acme/fast");
+		assert.equal(record?.options.subagentModel, undefined, "the pick is not the default of the settings");
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		const request = made.runner.requests[0];
+		assert.equal(request?.model, "acme/fast", "the subagent runs on the model the user picked");
+		made.runner.asks[0]?.say("two nits", { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, 2);
+		await settledWithoutWaiting(engine, started.data.runId);
+
+		// An amend keeps the pick: the record of the run it starts carries it, and its plan says it.
+		const amended = await engine.amendRun({
+			runId: started.data.runId,
+			origin: { kind: "script", text: `${NAMED_MODEL}\n// one more line` },
+		});
+		assert.ok(amended.ok, `the amend starts: ${JSON.stringify(amended)}`);
+		assert.equal(amended.data.plan?.modelOverride, "acme/fast");
+		assert.equal((await readRun(runsDirectoryOf(made), amended.data.runId))?.options.modelOverride, "acme/fast");
+		await settledWithoutWaiting(engine, amended.data.runId);
+		await engine.stop({ runId: amended.data.runId });
+	});
+
+	it("keeps nothing of a model the user picked before rejecting the run, and nothing of one picked where nobody approves", async () => {
+		const made = await world();
+		made.facts.offered = ["openai/gpt-5", "acme/fast"];
+		const engine = engineOf(made);
+		made.ui.hold = true;
+		made.ui.keys = DIALOG_KEYS;
+		const starting = engine.createWorkflow({ name: "Review the change", origin: { kind: "script", text: NAMED_MODEL } });
+		await untilThat(() => made.ui.open.length === 1, "the confirmation dialog");
+		press(made.ui, PRESS.up, PRESS.enter, PRESS.down, PRESS.down, PRESS.enter);
+		assert.match(stripTerminalSequences(made.ui.renderTop().join("\n")), /▸ Model {6}acme\/fast\n/);
+		press(made.ui, PRESS.escape);
+		const refused = await starting;
+		assert.equal(refused.ok ? "ok" : refused.code, "rejected");
+		assert.deepEqual(filesUnder(made.storageDir), [], "nothing was written for a run that was refused");
+
+		// Where the session offers no model to pick, the picker lists the entry that keeps alone, and a run
+		// approved without a pick carries none.
+		made.ui.hold = false;
+		const plain = await engine.createWorkflow({ name: "Plain", origin: { kind: "script", text: NAMED_MODEL } });
+		assert.ok(plain.ok);
+		assert.equal(plain.data.plan?.modelOverride, undefined);
+		const record = await readRun(runsDirectoryOf(made), plain.data.runId);
+		assert.equal("modelOverride" in (record?.options ?? {}), false);
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		assert.equal(made.runner.requests.at(-1)?.model, "openai/gpt-5", "the subagent runs on what the script names");
+		made.runner.asks.at(-1)?.say("two nits", { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, 2);
+		await settledWithoutWaiting(engine, plain.data.runId);
+	});
+
+	it("lets the user pick a thinking level for every subagent in the dialog, which the run keeps through an amend", async () => {
+		const made = await world();
+		made.facts.offered = ["openai/gpt-5", "acme/fast"];
+		made.facts.thinking = "medium";
+		made.facts.levels = { "": LADDER, "openai/gpt-5": ["off", "low", "medium", "high"], "acme/fast": LADDER };
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		made.ui.hold = true;
+		made.ui.keys = DIALOG_KEYS;
+		const starting = engine.createWorkflow({ name: "Review the change", origin: { kind: "script", text: NAMED_MODEL } });
+		await untilThat(() => made.ui.open.length === 1, "the confirmation dialog");
+		// The row of the model says the level of the session beside the model.
+		assert.match(stripTerminalSequences(made.ui.renderTop().join("\n")), / Model {7}the model of the session · medium\n/);
+		// Up to the row of the model, confirm: the picker names the level on its first row; up again, confirm: the levels of the model in effect.
+		press(made.ui, PRESS.up, PRESS.enter, PRESS.up, PRESS.enter);
+		const levels = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(levels, /Thinking for every subagent · the model of the session\n/);
+		// The picker has the lines of the options too, which leaves room for every level of the ladder under the entry that keeps.
+		assert.match(levels, / ▸ default\n {3}off\n {3}minimal\n {3}low\n {3}medium\n {3}high\n {3}xhigh\n {3}max\n\n/);
+		// Seven rows down is max; confirm picks it and returns to the picker, on the row that keeps, with the level on the first row.
+		press(made.ui, ...Array<string>(7).fill(PRESS.down), PRESS.enter);
+		assert.match(
+			stripTerminalSequences(made.ui.renderTop().join("\n")),
+			/Model for every subagent\n[^\n]*\n\n {3}Thinking {2}max\n/,
+		);
+		// Confirm on the row that keeps returns to the summary, where the row of the model says the level; one down is the row that approves.
+		press(made.ui, PRESS.enter);
+		assert.match(stripTerminalSequences(made.ui.renderTop().join("\n")), /▸ Model {6}the model of the session · max\n/);
+		press(made.ui, PRESS.down, PRESS.enter);
+
+		const started = await starting;
+		assert.ok(started.ok, `the run starts: ${JSON.stringify(started)}`);
+		assert.equal(started.data.plan?.thinkingOverride, "max");
+		assert.equal(started.data.plan?.thinking, "max");
+		const record = await readRun(runsDirectoryOf(made), started.data.runId);
+		assert.equal(record?.options.thinkingOverride, "max");
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		assert.equal(made.runner.requests[0]?.thinking, "max", "the subagent thinks at the level the user picked");
+		made.runner.asks[0]?.say("two nits", { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, 2);
+		await settledWithoutWaiting(engine, started.data.runId);
+
+		// An amend keeps the pick: the record of the run it starts carries it, and its plan says the level.
+		const amended = await engine.amendRun({
+			runId: started.data.runId,
+			origin: { kind: "script", text: `${NAMED_MODEL}\n// one more line` },
+		});
+		assert.ok(amended.ok, `the amend starts: ${JSON.stringify(amended)}`);
+		assert.equal(amended.data.plan?.thinkingOverride, "max");
+		assert.equal((await readRun(runsDirectoryOf(made), amended.data.runId))?.options.thinkingOverride, "max");
+		await settledWithoutWaiting(engine, amended.data.runId);
+		await engine.stop({ runId: amended.data.runId });
+	});
+
+	it("clamps the level the user picked to the model they picked, and beats the level a definition names", async () => {
+		const made = await world();
+		await mkdir(join(made.agentDir, "agents"), { recursive: true });
+		await writeFile(
+			join(made.agentDir, "agents", "reviewer.md"),
+			"---\nversion: 1\nname: reviewer\ndescription: Reviews\nthinking: low\n---\nYou review.\n",
+		);
+		made.facts.offered = ["openai/gpt-5", "acme/fast"];
+		made.facts.thinking = "medium";
+		made.facts.levels = { "": LADDER, "openai/gpt-5": ["off", "low", "medium", "high"], "acme/fast": LADDER };
+		const engine = engineOf(made);
+		made.runner.onAsk = () => undefined;
+		made.ui.hold = true;
+		made.ui.keys = DIALOG_KEYS;
+		const BY_DEFINITION = [
+			'phase("Review")',
+			'const reviewer = agent("reviewer");',
+			'return await reviewer.ask("Review it.");',
+		].join("\n");
+		const starting = engine.createWorkflow({ name: "Review the change", origin: { kind: "script", text: BY_DEFINITION } });
+		await untilThat(() => made.ui.open.length === 1, "the confirmation dialog");
+		// The summary lists the level the definition names.
+		const summary = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(summary, / Thinking {4}low · named by the definition reviewer\n/);
+		assert.match(summary, / Model {7}the model of the session · medium\n/);
+		// Pick max, then the model that tops out at high: the row of the model says the level in effect, and the definition's level is overridden.
+		press(made.ui, PRESS.up, PRESS.enter, PRESS.up, PRESS.enter, ...Array<string>(7).fill(PRESS.down), PRESS.enter);
+		press(made.ui, PRESS.down, PRESS.enter);
+		const chosen = stripTerminalSequences(made.ui.renderTop().join("\n"));
+		assert.match(chosen, /▸ Model {6}openai\/gpt-5 · high\n/);
+		assert.match(chosen, / Thinking {4}low · named by the definition reviewer · overridden\n/);
+		press(made.ui, PRESS.down, PRESS.enter);
+
+		const started = await starting;
+		assert.ok(started.ok, `the run starts: ${JSON.stringify(started)}`);
+		// The pick is kept as it was chosen; the plan says the level the model runs at.
+		assert.equal(started.data.plan?.thinkingOverride, "max");
+		assert.equal(started.data.plan?.thinking, "high");
+		const record = await readRun(runsDirectoryOf(made), started.data.runId);
+		assert.equal(record?.options.thinkingOverride, "max");
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		// The child is given the pick as chosen, over the level of its definition; pi clamps it to the model where it runs.
+		assert.equal(made.runner.requests[0]?.thinking, "max");
+		made.runner.asks[0]?.say("two nits", { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, 2);
+		await settledWithoutWaiting(engine, started.data.runId);
+		await engine.stop({ runId: started.data.runId });
+	});
+
+	it("names the models of the script in the question of a UI that only confirms, where no model can be picked", async () => {
+		const made = await world();
+		made.facts.offered = ["acme/fast"];
+		const rpc = engineOf(made, { context: { ...engineContextOf(made.ui, made.facts), mode: "rpc" } });
+		const started = await rpc.createWorkflow({ name: "Remote", origin: { kind: "script", text: NAMED_MODEL } });
+		assert.ok(started.ok);
+		assert.equal(made.ui.customs, 0, "the dialog of the terminal is not used");
+		const question = made.ui.confirmations.at(-1)?.message ?? "";
+		assert.match(question, /Model: the model of the session; thinking: the level pi gives the model; concurrency/);
+		assert.match(question, /Model named by the script: openai\/gpt-5\./);
+		assert.equal(started.data.plan?.modelOverride, undefined);
+		await untilThat(() => made.runner.asks.length === 1, "the ask to start");
+		assert.equal(made.runner.requests.at(-1)?.model, "openai/gpt-5", "the subagent runs on what the script names");
+		made.runner.asks.at(-1)?.say("two nits", { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, 2);
+		await settledWithoutWaiting(rpc, started.data.runId);
 	});
 
 	it("is refused without a UI unless autoApprove applies", async () => {

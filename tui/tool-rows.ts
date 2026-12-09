@@ -32,6 +32,7 @@ import {
 } from "./format.ts";
 import { graphLine } from "./graph.ts";
 import type { RunSnapshot, RunStatus, StopReason } from "./view.ts";
+import { effectiveModel, effectiveThinking } from "./view.ts";
 
 /** The five tools of this package. */
 export type ToolName = "workflow" | "workflow_run" | "workflow_steer" | "workflow_reply" | "workflow_delegate";
@@ -267,7 +268,8 @@ function startedPart(
 	const { timeout, toolCalls, cost } = plan.budgets;
 	const settings = [
 		`concurrency ${plan.maxConcurrency}`,
-		plan.model === "" ? "the model of the session" : cleanLine(plan.model),
+		`${effectiveModel(plan) === "" ? "the model of the session" : cleanLine(effectiveModel(plan))}${plan.modelOverride === undefined ? "" : " for every subagent, as the user chose"}`,
+		`thinking ${effectiveThinking(plan) === "" ? "default" : cleanLine(effectiveThinking(plan))}${plan.thinkingOverride === undefined ? "" : ", as the user chose"}`,
 		`MCP ${plan.mcp ? "on" : "off"}`,
 		`budgets ${timeout.limit === undefined ? "unlimited" : `${Math.round(timeout.limit / 60_000)}m`}`,
 		`tool calls ${toolCalls.limit === undefined ? "unlimited" : `${count("call", toolCalls.limit)} per ask`}`,

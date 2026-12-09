@@ -19,6 +19,13 @@ import type { Dirent } from "node:fs";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+	type Api,
+	clampThinkingLevel,
+	getSupportedThinkingLevels,
+	type Model,
+	type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import type { CodemodeHostCall, CodemodeResult } from "@earendil-works/pi-codemode";
 import {
 	type EventBus,
@@ -177,6 +184,8 @@ import { formatDuration, formatUsd } from "./tui/format.ts";
 import { DEFAULT_KEY, type LivePanelSource, livePanelFactory, type PanelRun, PULSE_MS, pulses } from "./tui/live-panel.ts";
 import { type MonitorAction, type MonitorSnapshot, type MonitorSource, monitorFactory, type PresetView } from "./tui/monitor.ts";
 import {
+	effectiveModel,
+	effectiveThinking,
 	type PlanDefinition,
 	type PlanView,
 	planView,
@@ -351,6 +360,16 @@ export interface EngineContext {
 	model?: string;
 	/** The thinking level of the main agent. */
 	thinking?: string;
+	/** The models the session offers, as `provider/model`, in the order its own picker lists them; absent is none to pick. */
+	models?: readonly string[];
+	/**
+	 * How pi decides the thinking levels of a model: the levels a model supports, and the nearest of them to a
+	 * level it does not support. Read from the registry of the session; absent when the session offers none.
+	 */
+	thinkingLevels?: {
+		levels(model: string): readonly string[];
+		clamp(model: string, level: string): string;
+	};
 }
 
 /** Why a session started, as pi tells it. A reload is the one case that reads `resumeOnReload`. */
@@ -510,7 +529,16 @@ const UPDATE_FIELDS: ReadonlySet<string> = new Set([
 	"max_cost",
 ]);
 /** The fields of the options of a run, as a call names them. */
-const OPTION_FIELDS: ReadonlySet<string> = new Set(["maxConcurrency", "subagentModel", "mcp"]);
+const OPTION_FIELDS: ReadonlySet<string> = new Set([
+	"maxConcurrency",
+	"subagentModel",
+	"modelOverride",
+	"thinkingOverride",
+	"mcp",
+]);
+
+/** The thinking levels pi knows, in the order of its ladder; a level a run keeps is one of them. */
+const THINKING_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /** The fields of the limits of a run, as a call names them. */
 const LIMIT_FIELDS: ReadonlySet<string> = new Set(["timeoutMs", "maxToolCalls", "maxCost"]);
 /** Whether two usage totals say the same. */
@@ -806,6 +834,8 @@ function askIdOf(key: string, ordinal: number): string {
 /** The shape of a pi context as the engine reads it. A local adapter, so that a test hands in a plain object. */
 function contextOf(ctx: ExtensionContext): EngineContext {
 	const model = ctx.model;
+	const models = offeredModels(ctx);
+	const thinkingLevels = thinkingLevelsOf(ctx);
 	return {
 		mode: ctx.mode,
 		ui: uiOf(ctx.ui),
@@ -814,6 +844,43 @@ function contextOf(ctx: ExtensionContext): EngineContext {
 		trusted: ctx.isProjectTrusted(),
 		...(model === undefined ? {} : { model: `${model.provider}/${model.id}` }),
 		...(ctx.thinkingLevel === undefined ? {} : { thinking: String(ctx.thinkingLevel) }),
+		...(models.length === 0 ? {} : { models }),
+		...(thinkingLevels === undefined ? {} : { thinkingLevels }),
+	};
+}
+
+/**
+ * The models the session offers a picker, as `provider/model`: the models the session is scoped to when
+ * it is scoped, and else every model of the registry, which is what the picker of pi itself lists. A pi
+ * without a registry, as a test hands in, offers none.
+ */
+function offeredModels(ctx: ExtensionContext): string[] {
+	const scoped = ctx.scopedModels ?? [];
+	const models = scoped.length > 0 ? scoped.map((entry) => entry.model) : (ctx.modelRegistry?.getAvailable() ?? []);
+	return [...new Set(models.map((model) => `${model.provider}/${model.id}`))];
+}
+
+/**
+ * The thinking levels of the models the session offers, as pi itself decides them: `clampThinkingLevel` and
+ * `getSupportedThinkingLevels` of pi-ai, over the models of the registry, which is every model a run can
+ * name; the empty id is the model of the session. A model the registry does not know takes every level and
+ * keeps the one it is given, as pi does for a model it cannot look up. A pi without a registry offers none.
+ */
+function thinkingLevelsOf(ctx: ExtensionContext): EngineContext["thinkingLevels"] {
+	if (ctx.modelRegistry === undefined) return undefined;
+	const available = ctx.modelRegistry.getAvailable();
+	const byId = new Map<string, Model<Api>>(available.map((model) => [`${model.provider}/${model.id}`, model]));
+	const session = ctx.model === undefined ? undefined : `${ctx.model.provider}/${ctx.model.id}`;
+	const known = (id: string): Model<Api> | undefined => byId.get(id === "" ? (session ?? "") : id);
+	return {
+		levels: (id) => {
+			const model = known(id);
+			return model === undefined ? THINKING_LEVELS : getSupportedThinkingLevels(model);
+		},
+		clamp: (id, level) => {
+			const model = known(id);
+			return model === undefined ? level : clampThinkingLevel(model, level as ModelThinkingLevel);
+		},
 	};
 }
 
@@ -957,6 +1024,16 @@ interface Stamp {
 
 /** What asking the user to approve something came to: yes; no; or that nobody could be asked where the session runs, as in print and json mode. */
 type Approval = "approved" | "declined" | "unasked";
+
+/**
+ * The decision of the user on a run, and the model and the thinking level they chose for every subagent in the
+ * dialog when they chose one. A pick is kept only with an approval: one made before a rejection reaches nothing.
+ */
+interface Decision {
+	approval: Approval;
+	modelOverride?: string;
+	thinkingOverride?: string;
+}
 
 /** Keeps the holes of a script under the ids they have in its text, which is the `depth`-th of a run. */
 function knowHoles(live: LiveRun, script: CompiledScript, depth: number): void {
@@ -1969,8 +2046,9 @@ class SessionEngine implements Engine {
 			const what = `the run "${ready.data.record.name}"`;
 			// The call may have been aborted while the script compiled: nobody waits for its question any more.
 			if (gone(signal)) return cancelled(what);
-			const approval = await this.approve(ready.data.plan, what, ready.data.definitions, signal);
-			if (approval !== "approved") return this.notApproved(approval, what, signal);
+			const decision = await this.approve(ready.data.plan, what, ready.data.definitions, signal);
+			if (decision.approval !== "approved") return this.notApproved(decision.approval, what, signal);
+			this.applyOverrides(ready.data, decision);
 			return await this.launch(ready.data, true, signal, place);
 		} finally {
 			this.giveBack(place);
@@ -2123,6 +2201,26 @@ class SessionEngine implements Engine {
 				message: "subagent_model is a model id, such as provider/model, or null for the model of the session.",
 			};
 		}
+		const override = raw.modelOverride ?? previous?.modelOverride;
+		if (override !== undefined && typeof override !== "string") {
+			return {
+				ok: false,
+				message: "model_override is the model id the user chose for every subagent, such as provider/model.",
+			};
+		}
+		if (typeof override === "string" && override.trim() === "") {
+			return {
+				ok: false,
+				message: "model_override is the model id the user chose for every subagent, such as provider/model; it is not blank.",
+			};
+		}
+		const thinking = raw.thinkingOverride ?? previous?.thinkingOverride;
+		if (thinking !== undefined && !THINKING_LEVELS.includes(thinking as string)) {
+			return {
+				ok: false,
+				message: `thinking_override is the thinking level the user chose for every subagent: one of ${THINKING_LEVELS.join(", ")}.`,
+			};
+		}
 		const model = named === undefined && previous !== undefined ? previous.subagentModel : this.resolveModel(named);
 		return {
 			ok: true,
@@ -2132,6 +2230,8 @@ class SessionEngine implements Engine {
 					this.settings.maxConcurrentSubagentsPerSession,
 				),
 				...(model === undefined ? {} : { subagentModel: model }),
+				...(override === undefined ? {} : { modelOverride: override }),
+				...(thinking === undefined ? {} : { thinkingOverride: thinking as string }),
 				mcp: (raw.mcp as boolean | undefined) ?? previous?.mcp ?? false,
 			},
 		};
@@ -2191,14 +2291,45 @@ class SessionEngine implements Engine {
 		const definitions: PlanDefinition[] = [];
 		for (const ref of script.agentRefs) {
 			const found = this.findDefinition(ref.name);
-			if (found !== undefined) definitions.push({ name: found.name, scope: found.scope });
+			if (found !== undefined) {
+				definitions.push({
+					name: found.name,
+					scope: found.scope,
+					...(found.model === undefined ? {} : { model: found.model }),
+					...(found.thinking === undefined ? {} : { thinking: found.thinking }),
+				});
+			}
 		}
 		return definitions;
 	}
 
-	/** What a run about to start will do, as the confirmation dialog shows it: the plan, with the definitions its script reads. */
+	/** What a run about to start will do, as the confirmation dialog shows it: the plan, with the definitions its script reads and the thinking level of the session, clamped to the model the run follows. */
 	private planOf(record: RunRecord, script: CompiledScript, source: ScriptSource): PlanView {
-		return planView(record, { script, source, settings: this.settings, definitions: this.readDefinitions(script) });
+		const context = this.context();
+		const plan = planView(record, {
+			script,
+			source,
+			settings: this.settings,
+			definitions: this.readDefinitions(script),
+			...(context?.thinking === undefined ? {} : { thinking: context.thinking }),
+		});
+		return this.withEffectiveThinking(plan);
+	}
+
+	/**
+	 * The plan with the level its subagents use clamped to the model the run follows, as pi clamps it where the
+	 * subagents run: what the plan says is what they do. A level the user chose is kept as they chose it in
+	 * `thinkingOverride`, so that a model picked later that supports it runs at it; `thinking` says the level
+	 * in effect.
+	 */
+	private withEffectiveThinking(plan: PlanView): PlanView {
+		const decide = this.context()?.thinkingLevels;
+		const model = effectiveModel(plan) === "" ? (this.context()?.model ?? "") : effectiveModel(plan);
+		const wanted = plan.thinkingOverride ?? plan.thinking;
+		if (wanted === "") return plan;
+		// A model the registry does not know keeps the level it is given, as pi does for a model it cannot look up.
+		const clamped = decide === undefined || model === "" ? wanted : decide.clamp(model, wanted);
+		return clamped === plan.thinking ? plan : { ...plan, thinking: clamped };
 	}
 
 	/** The record of a new run, before its directory is made: `createRun` sets the three paths of its files. */
@@ -2860,8 +2991,9 @@ class SessionEngine implements Engine {
 			if (!ready.ok) return ready;
 			const what = `the delegation "${ready.data.record.name}"`;
 			if (this.settings.confirmDelegate) {
-				const approval = await this.approve(ready.data.plan, what, ready.data.definitions);
-				if (approval !== "approved") return this.notApproved(approval, what);
+				const decision = await this.approve(ready.data.plan, what, ready.data.definitions);
+				if (decision.approval !== "approved") return this.notApproved(decision.approval, what);
+				this.applyOverrides(ready.data, decision);
 			}
 			return await this.launch(ready.data, true, undefined, place);
 		} finally {
@@ -2900,8 +3032,9 @@ class SessionEngine implements Engine {
 			if (!ready.ok) return ready;
 			const what = `the delegation "${ready.data.record.name}"`;
 			if (this.settings.confirmDelegate) {
-				const approval = await this.approve(ready.data.plan, what, ready.data.definitions);
-				if (approval !== "approved") return this.notApproved(approval, what);
+				const decision = await this.approve(ready.data.plan, what, ready.data.definitions);
+				if (decision.approval !== "approved") return this.notApproved(decision.approval, what);
+				this.applyOverrides(ready.data, decision);
 			}
 			return await this.launch(ready.data, true, undefined, place);
 		} finally {
@@ -3309,39 +3442,72 @@ class SessionEngine implements Engine {
 		what: string,
 		definitions: readonly string[] = [],
 		signal?: AbortSignal,
-	): Promise<Approval> {
-		if (gone(signal)) return "declined";
-		if (this.autoApproved()) return "approved";
+	): Promise<Decision> {
+		if (gone(signal)) return { approval: "declined" };
+		if (this.autoApproved()) return { approval: "approved" };
 		const context = this.context();
-		if (context === undefined) return "unasked";
+		if (context === undefined) return { approval: "unasked" };
 		const ui = context.ui;
 		if (context.mode === "tui" && typeof ui.custom === "function") {
 			try {
+				// The model and the thinking level the user picks are heard as they pick them: the answer of the dialog is its yes or no alone.
+				let modelOverride: string | undefined;
+				let thinkingOverride: string | undefined;
 				const dialog = confirmDialogFactory({
 					plan,
 					highlight: this.options.highlight ?? plainHighlight,
 					...(signal === undefined ? {} : { signal }),
+					...(context.models === undefined ? {} : { models: context.models }),
+					...(context.thinkingLevels === undefined ? {} : { thinkingLevels: context.thinkingLevels }),
+					onModelOverride: (model) => {
+						modelOverride = model;
+					},
+					onThinkingOverride: (level) => {
+						thinkingOverride = level;
+					},
 				});
 				const result = await this.answered(
 					ui.custom<ConfirmResult>((tui, theme, keys, done) => dialog(tui as TuiSource, theme, keys, done)),
 					signal,
 				);
-				return result === "approved" ? "approved" : "declined";
+				if (result !== "approved") return { approval: "declined" };
+				return {
+					approval: "approved",
+					...(modelOverride === undefined ? {} : { modelOverride }),
+					...(thinkingOverride === undefined ? {} : { thinkingOverride }),
+				};
 			} catch {
 				// A dialog pi could not show is no refusal: the confirmation every dialog UI has asks instead.
 			}
 		}
 		if ((context.mode === "tui" || context.mode === "rpc") && typeof ui.confirm === "function") {
 			try {
-				return (await this.answered(ui.confirm(`Approve ${what}?`, planText(plan, definitions)), signal)) === true
-					? "approved"
-					: "declined";
+				const yes = await this.answered(ui.confirm(`Approve ${what}?`, planText(plan, definitions)), signal);
+				return { approval: yes === true ? "approved" : "declined" };
 			} catch {
 				// A question pi could not ask approved nothing.
-				return "declined";
+				return { approval: "declined" };
 			}
 		}
-		return "unasked";
+		return { approval: "unasked" };
+	}
+
+	/**
+	 * Puts the model and the thinking level the user chose in the dialog on the run: the record carries them, so a
+	 * resume or an amend keeps them, and the plan the tools read says them. Nothing changes when the user kept
+	 * what the run names. The level of the plan is clamped to the model in effect, as pi clamps it where the
+	 * subagents run.
+	 */
+	private applyOverrides(ready: Prepared, decision: Decision): void {
+		if (decision.modelOverride !== undefined) ready.record.options.modelOverride = decision.modelOverride;
+		if (decision.thinkingOverride !== undefined) ready.record.options.thinkingOverride = decision.thinkingOverride;
+		if (decision.modelOverride === undefined && decision.thinkingOverride === undefined) return;
+		const picked = {
+			...ready.plan,
+			...(decision.modelOverride === undefined ? {} : { modelOverride: decision.modelOverride }),
+			...(decision.thinkingOverride === undefined ? {} : { thinkingOverride: decision.thinkingOverride }),
+		};
+		ready.plan = this.withEffectiveThinking(picked);
 	}
 
 	/** The answer of a call whose run was not approved: the user said no, cancelled the call, or could not be asked at all. */
@@ -4369,12 +4535,14 @@ class SessionEngine implements Engine {
 				if (ready.data.ready === undefined) return { code: "invalid_params", message: "The run cannot be amended." };
 				const spot = spotOf(params);
 				this.approved.set(spot, { kind: "update", ready: ready.data });
-				const ok =
-					(await this.approve(
-						ready.data.ready.plan,
-						`the amend of run "${ready.data.predecessor.id}"`,
-						ready.data.ready.definitions,
-					)) === "approved";
+				const decision = await this.approve(
+					ready.data.ready.plan,
+					`the amend of run "${ready.data.predecessor.id}"`,
+					ready.data.ready.definitions,
+				);
+				const ok = decision.approval === "approved";
+				// The model and the thinking level the user picked go on the prepared run before `update` takes it from the held entry.
+				if (ok) this.applyOverrides(ready.data.ready, decision);
 				// A refused amend keeps nothing: only an approval holds its prepared entry until `update` takes it.
 				if (!ok) this.approved.delete(spot);
 				return ok;
@@ -4383,8 +4551,10 @@ class SessionEngine implements Engine {
 			if (!ready.ok) return { code: ready.code, message: ready.message };
 			const spot = spotOf(params);
 			this.approved.set(spot, { kind: "spawn", prepared: ready.data });
-			const ok =
-				(await this.approve(ready.data.plan, `the run "${ready.data.record.name}"`, ready.data.definitions)) === "approved";
+			const decision = await this.approve(ready.data.plan, `the run "${ready.data.record.name}"`, ready.data.definitions);
+			const ok = decision.approval === "approved";
+			// The model and the thinking level the user picked go on the prepared run before `spawn` takes it from the held entry.
+			if (ok) this.applyOverrides(ready.data, decision);
 			if (!ok) this.approved.delete(spot);
 			return ok;
 		} finally {
@@ -4834,12 +5004,30 @@ function plainHighlight(code: string, lang: string): readonly string[] {
 /** The plan of a run as the lines of a confirmation that has no dialog of its own. */
 function planText(plan: PlanView, definitions: readonly string[]): string {
 	const none = "none";
+	const chosen = plan.modelOverride !== undefined;
 	return [
 		`Run "${plan.name}" from ${plan.source.label === "" ? plan.source.kind : plan.source.label}.`,
 		`Phases: ${plan.phases.map((phase) => phase.name).join(", ") || none}.`,
 		`Agents: ${plan.agents}; asks: ${plan.asks}; commands: ${plan.commands}.`,
 		`Agent definitions: ${definitions.join(", ") || none}.`,
-		`Model: ${plan.model === "" ? "the model of the session" : plan.model}; concurrency: ${plan.maxConcurrency}; MCP: ${plan.mcp ? "on" : "off"}.`,
+		`Model: ${
+			effectiveModel(plan) === "" ? "the model of the session" : effectiveModel(plan)
+		}${chosen ? ", chosen by the user for every subagent over what the script and the definitions name" : ""}; thinking: ${
+			effectiveThinking(plan) === "" ? "the level pi gives the model" : effectiveThinking(plan)
+		}${plan.thinkingOverride === undefined ? "" : ", chosen by the user for every subagent"}; concurrency: ${plan.maxConcurrency}; MCP: ${plan.mcp ? "on" : "off"}.`,
+		...plan.models.map((entry) => {
+			const by = entry.source === "script" ? "the script" : `the definition ${entry.name}`;
+			return `Model named by ${by}: ${entry.model}${chosen ? ", overridden" : ""}.`;
+		}),
+		...plan.definitions.flatMap((definition) =>
+			definition.thinking === undefined
+				? []
+				: [
+						`Thinking named by the definition ${definition.name}: ${definition.thinking}${
+							plan.thinkingOverride === undefined ? "" : ", overridden"
+						}.`,
+					],
+		),
 		`Tools: ${plan.tools.join(", ") || none}.`,
 		`Budgets: timeout ${plan.budgets.timeout.limit === undefined ? none : formatDuration(plan.budgets.timeout.limit)}; tool calls ${
 			plan.budgets.toolCalls.limit === undefined ? none : plan.budgets.toolCalls.limit

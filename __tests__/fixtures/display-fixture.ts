@@ -697,7 +697,14 @@ const DEFINITIONS: PlanDefinition[] = [
 
 /** What the new run will do: the plan the confirmation dialog and the `workflow` result row show. */
 export function plan(): PlanView {
-	return planView(checkoutRun(), { script: SCRIPT, source: SOURCE, settings: SETTINGS, definitions: DEFINITIONS });
+	// The session of the mockups thinks at high, which the model row of the dialog says beside the model.
+	return planView(checkoutRun(), {
+		script: SCRIPT,
+		source: SOURCE,
+		settings: SETTINGS,
+		definitions: DEFINITIONS,
+		thinking: "high",
+	});
 }
 
 /**

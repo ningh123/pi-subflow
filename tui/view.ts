@@ -51,7 +51,7 @@ export interface RunView {
 	startedAt?: number;
 	/** Since the start, without the time the run was paused; `0` before the start. */
 	elapsedMs: number;
-	/** The `subagentModel` of the run, which the engine resolves when it creates the run; empty for a record that carries none. */
+	/** The model of the run as the user chose it: the override, else the `subagentModel` the engine resolves when it creates the run; empty for a record that carries neither. */
 	model: string;
 	maxConcurrency: number;
 	/** Where the script came from: a `saved` workflow by its name, anything else by its path. */
@@ -180,6 +180,23 @@ export interface RunSnapshot {
 export interface PlanDefinition {
 	name: string;
 	scope: AgentDefinitionScope;
+	/** The model the file names for its subagent, as `provider/model`; absent when it leaves that to the run. */
+	model?: string;
+	/** The thinking level the file names for its subagent; absent when it leaves that to the run. */
+	thinking?: string;
+}
+
+/**
+ * A model the script or an agent definition names for its subagents, which they run on unless the user
+ * chooses another model for the whole run.
+ */
+export interface PlanModel {
+	/** What names the model: the persona of an `agent(…)` call, or the definition file of an agent. */
+	source: "script" | "definition";
+	/** The name of the definition file, when it names the model. */
+	name?: string;
+	/** The model id, as `provider/model`. */
+	model: string;
 }
 
 /**
@@ -193,6 +210,23 @@ export interface AgentLimitView {
 	timeoutMs?: number;
 	/** Tool calls one ask may make. */
 	maxToolCalls?: number;
+}
+
+/**
+ * The model every subagent of a plan runs on when it names none of its own: the one the user chose over
+ * the script and the definitions, else the model of the run. Empty for the model of the session.
+ */
+export function effectiveModel(plan: Pick<PlanView, "model" | "modelOverride">): string {
+	return plan.modelOverride ?? plan.model;
+}
+
+/**
+ * The thinking level every subagent of a plan runs at when its definition names none: the one the user chose
+ * over the definitions and the session, else the level of the session, clamped to the model the run follows as pi
+ * clamps it where the subagents run. Empty when nothing names one, which leaves the level to pi and the model.
+ */
+export function effectiveThinking(plan: Pick<PlanView, "thinking">): string {
+	return plan.thinking;
 }
 
 /** What a new run will do: the confirmation dialog and the `workflow` result row read it. */
@@ -210,6 +244,14 @@ export interface PlanView {
 	commandSet: string[];
 	/** The model of the run, else the default subagent model of the settings; empty for the session model. */
 	model: string;
+	/** The models the script and the agent definitions name for their subagents. Empty when neither names one. */
+	models: PlanModel[];
+	/** The model the user chose for every subagent over what the script and the definitions name. Absent while none was chosen. */
+	modelOverride?: string;
+	/** The thinking level a subagent whose definition names none runs at: the level of the session, or the level the user chose, clamped to the model the run follows. Empty when nothing names one. */
+	thinking: string;
+	/** The thinking level the user chose for every subagent, as they chose it; `thinking` says the level in effect. Absent while none was chosen. */
+	thinkingOverride?: string;
 	maxConcurrency: number;
 	/** The working tools of a subagent that names none of its own. */
 	tools: string[];
@@ -256,6 +298,8 @@ export interface PlanInput {
 	 * the engine resolved them. Omitted is none.
 	 */
 	definitions?: readonly PlanDefinition[];
+	/** The thinking level of the session, the default of a subagent whose definition names none. Omitted when the session names none. */
+	thinking?: string;
 	/**
 	 * The limits the subagents of the script set for themselves, as the engine read them from it.
 	 * Omitted is none.
@@ -366,7 +410,7 @@ export function runView(record: RunRecord, now: number): RunView {
 		stopReason: record.stopReason,
 		startedAt: parseTime(record.startedAt),
 		elapsedMs,
-		model: record.options.subagentModel ?? "",
+		model: record.options.modelOverride ?? record.options.subagentModel ?? "",
 		maxConcurrency: record.options.maxConcurrency,
 		source: sourceOf(record),
 		resumedFrom: record.resumedFrom,
@@ -529,8 +573,23 @@ export function planView(record: RunRecord, input: PlanInput): PlanView {
 		rounds: 0,
 		successors: [...phase.successors],
 	}));
-	// Only the name and the scope are carried: what a definition file holds is not shown anywhere.
-	const definitions: PlanDefinition[] = (input.definitions ?? []).map(({ name, scope }) => ({ name, scope }));
+	// The name, the scope, the model, and the thinking level are carried: the rest of what a definition file holds is not shown anywhere.
+	const definitions: PlanDefinition[] = (input.definitions ?? []).map(({ name, scope, model, thinking }) => ({
+		name,
+		scope,
+		...(model === undefined ? {} : { model }),
+		...(thinking === undefined ? {} : { thinking }),
+	}));
+	// A model is listed once for the script however many personas name it, and once per definition that names it.
+	const models: PlanModel[] = [];
+	for (const model of script.models) {
+		if (!models.some((entry) => entry.source === "script" && entry.model === model)) models.push({ source: "script", model });
+	}
+	for (const definition of definitions) {
+		if (definition.model !== undefined) models.push({ source: "definition", name: definition.name, model: definition.model });
+	}
+	const modelOverride = record.options.modelOverride;
+	const thinkingOverride = record.options.thinkingOverride;
 	// A subagent that sets no limit is left out: `0` is no limit here, as it is for the limits of the run.
 	const agentLimits: AgentLimitView[] = (input.agentLimits ?? []).flatMap((agent) => {
 		const timeoutMs = limitOf(agent.timeoutMs);
@@ -554,6 +613,10 @@ export function planView(record: RunRecord, input: PlanInput): PlanView {
 		commands: script.commands.length,
 		commandSet: [...script.commands],
 		model: record.options.subagentModel || settings.subagentModel,
+		models,
+		...(modelOverride === undefined ? {} : { modelOverride }),
+		thinking: input.thinking ?? "",
+		...(thinkingOverride === undefined ? {} : { thinkingOverride }),
 		maxConcurrency: record.options.maxConcurrency,
 		tools: effectiveChildTools(settings, process.platform),
 		mcp: record.options.mcp,

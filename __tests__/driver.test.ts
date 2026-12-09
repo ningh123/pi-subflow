@@ -4,10 +4,11 @@ import { after, describe, it } from "node:test";
 
 import { compileHoleFill } from "../compiler/index.ts";
 import type { CompiledScript } from "../compiler/types.ts";
-import type { HoleFill } from "../runtime/driver.ts";
+import { createDriverSession, type HoleFill } from "../runtime/driver.ts";
 import type { JournalEntry } from "../runtime/journal.ts";
 import { agentKey } from "../runtime/keys.ts";
 import type { SandboxSession } from "../runtime/sandbox.ts";
+import { DEFAULT_SETTINGS } from "../settings.ts";
 import {
 	breathe,
 	eventually,
@@ -693,6 +694,93 @@ describe("where an error is placed", () => {
 			state: "idle",
 			sessionFile: `sessions/${agentKey({ name: "reviewer" })}.jsonl`,
 		});
+	});
+
+	it("runs every subagent on the model the user chose for the run, over what the persona, a definition, and the settings name", async () => {
+		const script = [
+			'phase("review");',
+			'const named = agent("named", { system: "You review.", model: "provider/persona" });',
+			'const byFile = agent("reviewer");',
+			'const plain = agent("plain", "You read.");',
+			"return (await named.ask('one')) + (await byFile.ask('two')) + (await plain.ask('three'));",
+		].join("\n");
+		const definitions = {
+			resolve: (name: string) =>
+				name === "reviewer"
+					? { systemPrompt: "You review diffs.", path: "/agents/reviewer.md", model: "provider/reviewer" }
+					: undefined,
+			notFound: (name: string) => `No agent named "${name}" is defined.`,
+		};
+		// Without the choice of the user, each subagent runs on what names its model, nearest first.
+		const own = await startRun(script, {
+			definitions,
+			settings: { subagentModel: "provider/default" },
+		});
+		assert.deepEqual(await own.done, { status: "completed", value: "done: onedone: twodone: three" });
+		assert.deepEqual(
+			own.runner.requests.map((request) => request.model),
+			["provider/persona", "provider/reviewer", "provider/default"],
+		);
+		// With it, every subagent runs on that model, and the ledger of the run says so.
+		const chosen = await startRun(script, {
+			definitions,
+			settings: { subagentModel: "provider/default" },
+			record: { options: { maxConcurrency: 5, subagentModel: "provider/default", modelOverride: "provider/chosen", mcp: false } },
+		});
+		assert.deepEqual(await chosen.done, { status: "completed", value: "done: onedone: twodone: three" });
+		assert.deepEqual(
+			chosen.runner.requests.map((request) => request.model),
+			["provider/chosen", "provider/chosen", "provider/chosen"],
+		);
+		assert.deepEqual(
+			chosen.run.agents.map((agent) => agent.model),
+			["provider/chosen", "provider/chosen", "provider/chosen"],
+		);
+		assert.deepEqual(
+			chosen.settled.map((ask) => ask.model),
+			["provider/chosen", "provider/chosen", "provider/chosen"],
+		);
+	});
+
+	it("thinks at the level the user chose for the run, over what a definition names, and keeps it as it was chosen", async () => {
+		const script = [
+			'phase("review");',
+			'const byFile = agent("reviewer");',
+			'const plain = agent("plain", "You read.");',
+			"return (await byFile.ask('one')) + (await plain.ask('two'));",
+		].join("\n");
+		const definitions = {
+			resolve: (name: string) =>
+				name === "reviewer" ? { systemPrompt: "You review diffs.", path: "/agents/reviewer.md", thinking: "low" } : undefined,
+			notFound: (name: string) => `No agent named "${name}" is defined.`,
+		};
+		// The session of the host thinks at medium, which is the default of a subagent that names none.
+		const session = createDriverSession(DEFAULT_SETTINGS, { thinking: "medium" });
+		// Without the choice of the user, a subagent thinks at the level its definition names, and one without a definition at the level of the session.
+		const own = await startRun(script, { definitions, session });
+		assert.deepEqual(await own.done, { status: "completed", value: "done: onedone: two" });
+		assert.deepEqual(
+			own.runner.requests.map((request) => [request.thinking, request.defaultThinking]),
+			[
+				["low", "medium"],
+				[undefined, "medium"],
+			],
+		);
+		// With it, every subagent is given the level as the user chose it: pi clamps it to the model where the subagent runs.
+		const chosen = await startRun(script, {
+			definitions,
+			session,
+			record: { options: { maxConcurrency: 5, thinkingOverride: "max", mcp: false } },
+		});
+		assert.deepEqual(await chosen.done, { status: "completed", value: "done: onedone: two" });
+		assert.deepEqual(
+			chosen.runner.requests.map((request) => [request.thinking, request.defaultThinking]),
+			[
+				["max", "medium"],
+				["max", "medium"],
+			],
+		);
+		assert.equal(chosen.run.options.thinkingOverride, "max");
 	});
 });
 

@@ -235,6 +235,8 @@ const PLAN: PlanView = {
 	commands: 3,
 	commandSet: ["npm test", "npx tsc --noEmit", "git status --porcelain"],
 	model: "zai-coding-cn/glm-5.3",
+	models: [],
+	thinking: "high",
 	maxConcurrency: 8,
 	tools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
 	mcp: false,
@@ -763,7 +765,7 @@ describe("workflow", () => {
 			textOf(result),
 			[
 				`Started run ${NEW_ID}: 修复 checkout 失败的测试; the user approved it.`,
-				"Plan: 2 phases · 14 asks · 3 commands · 4 subagents · 8 asks at a time · model zai-coding-cn/glm-5.3 · MCP off",
+				"Plan: 2 phases · 14 asks · 3 commands · 4 subagents · 8 asks at a time · model zai-coding-cn/glm-5.3 · thinking high · MCP off",
 				"Limits: timeout 30m · tool calls unlimited · cost $2.00 at most",
 				"Warning: the loop 修复剩余失败 → 修复剩余失败 has no fixed bound; only the budgets stop it",
 				`Script: ${SCRIPT_PATH}`,
@@ -779,6 +781,42 @@ describe("workflow", () => {
 		const answer = await call("workflow", create);
 		assert.equal(answer.isError, undefined);
 		assert.match(textOf(answer), /^Plan: 1 phase · 1 ask · 1 command · 1 subagent · 1 ask at a time · model /m);
+	});
+
+	it("tells the model of a model the user picked for every subagent, over the ones the script named", async () => {
+		const plan: PlanView = {
+			...PLAN,
+			modelOverride: "openai/gpt-5",
+			models: [
+				{ source: "script", model: "acme/fast" },
+				{ source: "script", model: "acme/fast" },
+				{ source: "definition", name: "reviewer", model: "anthropic/claude" },
+			],
+		};
+		const { call } = setup({ createWorkflow: { ok: true, data: { ...STARTED, plan } } });
+		const answer = await call("workflow", create);
+		assert.equal(answer.isError, undefined);
+		assert.match(
+			textOf(answer),
+			/· model openai\/gpt-5 for every subagent, as the user chose over acme\/fast, anthropic\/claude · thinking high · MCP off/,
+		);
+		// Without the pick, the line names the model of the run alone, as before, even where the script names others.
+		const other = setup({ createWorkflow: { ok: true, data: { ...STARTED, plan: { ...PLAN, models: plan.models } } } });
+		const plain = await other.call("workflow", create);
+		assert.match(textOf(plain), /· model zai-coding-cn\/glm-5.3 · thinking high · MCP off/);
+		// A thinking level the user picked is said as the level every subagent runs at, as they chose it; the plan
+		// carries the level in effect, which the engine clamped to the model.
+		const level = setup({
+			createWorkflow: {
+				ok: true,
+				data: { ...STARTED, plan: { ...PLAN, modelOverride: "openai/gpt-5", thinking: "high", thinkingOverride: "max" } },
+			},
+		});
+		const picked = await level.call("workflow", create);
+		assert.match(
+			textOf(picked),
+			/· model openai\/gpt-5 for every subagent, as the user chose · thinking high for every subagent, as the user chose · MCP off/,
+		);
 	});
 
 	it("tells an amend that replaced its run from one that retuned it in place", async () => {

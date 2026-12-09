@@ -10,6 +10,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+	type Api,
+	clampThinkingLevel,
+	getSupportedThinkingLevels,
+	type Model,
+	type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
 import { type EventBus, type ExtensionAPI, type ExtensionContext, initTheme, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	createEngine,
@@ -156,6 +163,8 @@ export class FakeUi {
 	customs = 0;
 	/** Whether a dialog stays open until the test closes it; one is left as approved while this is off. */
 	hold = false;
+	/** The keys the custom components read, as pi hands them its keybindings; none while a test binds none. */
+	keys: KeySource = NO_KEYS;
 	/** Whether pi shows the tool output of its transcript expanded; `ctrl+o` flips it, and the live panel follows. */
 	toolsExpanded = false;
 
@@ -205,7 +214,7 @@ export class FakeUi {
 				resolve(result);
 			};
 			const entry: OpenSurface = {
-				component: factory(this.tui, THEME, NO_KEYS, leave),
+				component: factory(this.tui, THEME, this.keys, leave),
 				done: () => undefined,
 			};
 			entry.done = (result) => leave(result as T);
@@ -278,6 +287,50 @@ export interface SessionFacts {
 	model?: string;
 	/** The thinking level of the main agent, when the session has one. */
 	thinking?: string;
+	/** The models the session is scoped to, as `provider/model`; omitted is a session pi scopes to none. */
+	offered?: string[];
+	/**
+	 * The thinking levels the registry knows for the models a test names, by `provider/model`, the empty id being the model
+	 * of the session; omitted is a session without a registry, which offers no levels. Every model named is in the registry.
+	 */
+	levels?: Readonly<Record<string, readonly string[]>>;
+}
+
+/** The ladder of pi, which every model supports that has no narrower list. */
+export const LADDER: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * A model of the registry as pi-ai reads the thinking levels from it: `reasoning` false keeps `off` alone; a level of the
+ * ladder the list leaves out maps to null, and `xhigh` and `max` count only when they are mapped.
+ */
+function modelSupporting(levels: readonly string[]): Model<Api> {
+	const map: Record<string, string | null> = {};
+	for (const level of ["minimal", "low", "medium", "high"]) if (!levels.includes(level)) map[level] = null;
+	if (levels.includes("xhigh")) map.xhigh = "xhigh";
+	if (levels.includes("max")) map.max = "max";
+	return { provider: "acme", id: "model", reasoning: levels.length > 1, thinkingLevelMap: map } as unknown as Model<Api>;
+}
+
+/**
+ * How pi decides the thinking levels of the models a test names, over the models of the registry: the same
+ * `getSupportedThinkingLevels` and `clampThinkingLevel` the extension reads, so a test clamps as a run does.
+ */
+export function thinkingLevelsOf(
+	levels: Readonly<Record<string, readonly string[]>>,
+	sessionModel: string | undefined,
+): NonNullable<EngineContext["thinkingLevels"]> {
+	const byId = new Map<string, Model<Api>>(Object.entries(levels).map(([id, supported]) => [id, modelSupporting(supported)]));
+	const known = (id: string): Model<Api> | undefined => byId.get(id === "" ? (sessionModel ?? "") : id);
+	return {
+		levels: (id) => {
+			const model = known(id);
+			return model === undefined ? LADDER : getSupportedThinkingLevels(model);
+		},
+		clamp: (id, level) => {
+			const model = known(id);
+			return model === undefined ? level : clampThinkingLevel(model, level as ModelThinkingLevel);
+		},
+	};
 }
 
 /** The context a test hands to `createEngine`. */
@@ -290,6 +343,8 @@ export function engineContextOf(ui: FakeUi, facts: SessionFacts): EngineContext 
 		trusted: facts.trusted === true,
 		...(facts.model === undefined ? {} : { model: facts.model }),
 		...(facts.thinking === undefined ? {} : { thinking: facts.thinking }),
+		...(facts.offered === undefined ? {} : { models: facts.offered }),
+		...(facts.levels === undefined ? {} : { thinkingLevels: thinkingLevelsOf(facts.levels, facts.model) }),
 	};
 }
 
@@ -305,6 +360,27 @@ export function sessionContextOf(ui: FakeUi, facts: SessionFacts): ExtensionCont
 		isProjectTrusted: () => facts.trusted === true,
 		model: id === undefined ? undefined : { provider, id },
 		...(facts.thinking === undefined ? {} : { thinkingLevel: facts.thinking }),
+		...(facts.offered === undefined
+			? {}
+			: {
+					scopedModels: facts.offered.map((offered) => ({
+						model: { provider: offered.split("/")[0], id: offered.split("/")[1] },
+					})),
+				}),
+		...(facts.levels === undefined
+			? {}
+			: {
+					// The registry of a session lists every model a test names; the model of the session is among them.
+					modelRegistry: {
+						getAvailable: () =>
+							Object.entries(facts.levels ?? {})
+								.filter(([id]) => id !== "")
+								.map(([id, supported]) => {
+									const [provider, modelId] = id.split("/");
+									return { ...modelSupporting(supported), provider, id: modelId };
+								}),
+					},
+				}),
 	} as unknown as ExtensionContext;
 }
 

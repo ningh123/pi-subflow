@@ -6,6 +6,30 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- The confirmation dialog of a new run lets the user choose the model every subagent runs on. The `Model` fact of the
+  summary names it, with the thinking level every subagent thinks at, and closes the facts, where the settings of the run
+  stand: after the concurrency, the tools, and the budgets come the models and the levels the script and the definitions
+  name, then what the run runs on. It is the row the marker reaches from `Approve and start` with one press of
+  `tui.select.up`, marked like an option, with the value keeping its column; confirm on it opens the picker of the models the
+  session offers (`ctx.scopedModels`, else the registry of pi), behind `Keep <what the run names>`, where a typed key
+  filters the list as the pickers of pi do and `tui.editor.deleteCharBackward` takes a character off. The picker shows its
+  rows and none of the options, on the rows the options had, and a pick returns to the summary on the row of the model. A
+  pick beats what the script persona, an agent definition file, and the `subagentModel` setting name, and the run keeps it
+  as `modelOverride` through a resume and an amend. The summary lists every model the script and the definitions name
+  (`openai/gpt-5 · named by the script`) and marks them `overridden` under a pick; the monitor and the tool result show
+  the model of the run as the user chose it; `MCP on` or `off` is said at the end of `Tools`. A question that can only be
+  answered yes or no, as over RPC, names the models the script names and picks none. No tool takes the option: the model
+  that calls `workflow` still cannot name a subagent model at call time.
+- The first row of the picker is `Thinking`: it opens the levels the model in effect supports, as pi-ai decides them, and
+  the pick is the level every subagent thinks at, over what a definition file and the session name; the run keeps it as
+  `thinkingOverride`, as it was chosen, and the row of the model says the level beside the model. A model that does
+  not support the level runs at the nearest one it does, as pi clamps every level, and the view of levels says so
+  (`max is not a level of openai/gpt-5 · runs at high`). The row stays whatever the filter of the picker leaves. A
+  `Thinking` fact lists the levels the definitions name, `overridden` under a pick. The extension reads
+  `@earendil-works/pi-ai` for the levels a model supports, which is a peer dependency from here on.
+
 ## [0.2.1] - 2026-12-05
 
 Notices wait out a compaction, and a waiting question or hole is said again after one.

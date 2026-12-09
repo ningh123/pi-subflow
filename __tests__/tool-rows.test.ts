@@ -95,6 +95,8 @@ const PLAN: PlanView = {
 	commands: 4,
 	commandSet: [],
 	model: "zai-coding-cn/glm-5.3",
+	models: [],
+	thinking: "high",
 	maxConcurrency: 8,
 	tools: ["read", "bash"],
 	mcp: false,
@@ -378,10 +380,34 @@ describe("resultRows", () => {
 		assert.deepEqual(texts(resultRows("workflow", details, options(120, { expanded: true }))), [
 			"✓ Run started · 5 phases · 14 asks · 4 subagents",
 			"  ○ 调研每个改动文件 → ○ 实现修复 → ○ Check that the tests still pass → ○ 修复剩余失败 ↺ → ○ 汇总并产出最终报告",
-			"  concurrency 8 · zai-coding-cn/glm-5.3 · MCP off · budgets 30m · tool calls unlimited · $2.00",
+			"  concurrency 8 · zai-coding-cn/glm-5.3 · thinking high · MCP off · budgets 30m · tool calls unlimited · $2.00",
 			`  draft …${DRAFT.slice(DRAFT.indexOf("/ning/.pi"))}`,
 		]);
 		assert.deepEqual(marked(resultRows("workflow", details, options(120))[0] ?? []).slice(-1), ["dim: (ctrl+o to expand)"]);
+		// A model the user picked in the confirmation dialog is the model of the run, and the row says so.
+		const chosen: WorkflowToolDetails = {
+			...details,
+			plan: { ...PLAN, modelOverride: "openai/gpt-5" },
+		};
+		const settings = texts(resultRows("workflow", chosen, options(120, { expanded: true })))[2] ?? "";
+		assert.match(
+			settings,
+			/^ {2}concurrency 8 · openai\/gpt-5 for every subagent, as the user chose · thinking high · MCP off · budgets 30m/,
+		);
+		// A thinking level the user picked is said as the level in effect, which is the one the model supports.
+		const level =
+			texts(
+				resultRows(
+					"workflow",
+					{ ...chosen, plan: { ...PLAN, modelOverride: "openai/gpt-5", thinking: "high", thinkingOverride: "max" } },
+					options(120, { expanded: true }),
+				),
+			)[2] ?? "";
+		assert.match(level, /· thinking high, as the user chose · MCP off/);
+		// A run that names no level says default, as pi leaves it to the model.
+		const none =
+			texts(resultRows("workflow", { ...details, plan: { ...PLAN, thinking: "" } }, options(120, { expanded: true })))[2] ?? "";
+		assert.match(none, /· thinking default · MCP off/);
 		// Without the hint of the key there is nothing to say, and the line stays as it is.
 		assert.deepEqual(texts(resultRows("workflow", details, options(120, { expandHint: "" }))), [
 			"✓ Run started · 5 phases · 14 asks · 4 subagents",

@@ -46,7 +46,7 @@ import type { DamagedSavedWorkflow, NewSavedWorkflow, SavedListing, SavedWorkflo
 import { type AgentDefinitionEntry, isInvalidAgentDefinition } from "./subagent/agents.ts";
 import { formatDuration, formatTokens, formatUsd } from "./tui/format.ts";
 import { renderCall, renderResult } from "./tui/tool-rows.ts";
-import { type PlanView, type RunSnapshot, type RunSummary, runSummary } from "./tui/view.ts";
+import { effectiveModel, effectiveThinking, type PlanView, type RunSnapshot, type RunSummary, runSummary } from "./tui/view.ts";
 import type { Limits, RunRecord, RunStatus, StopReason } from "./types.ts";
 
 // The engine, as the engine contract specifies it.
@@ -303,10 +303,12 @@ const WorkflowSchema = Type.Object(
 					"create, amend: how many subagents of the run work at the same time; a whole number of at least 1. The session's maxConcurrentSubagentsPerSession setting caps it.",
 			}),
 		),
-		// No `subagent_model` parameter, on purpose. The model that calls this tool could name any
-		// model at call time and spend the user's balance on one they did not choose. A subagent
-		// inherits the model of the session unless the script persona or an agent definition names
-		// one; the user alone overrides that with the `subagentModel` setting.
+		// No `subagent_model` parameter, on purpose, and no `model_override` or `thinking_override` either: the
+		// model that calls this tool could name any model at call time and spend the user's balance on one they
+		// did not choose. A subagent inherits the model of the session unless the script persona or an agent
+		// definition names one, and the thinking level of the session unless a definition names one; the user
+		// alone overrides both, with the `subagentModel` setting or with a model and a level picked in the
+		// confirmation dialog, which beat every other.
 		mcp: Type.Optional(
 			Type.Boolean({ description: "create, amend: whether subagents may use the MCP servers configured for the session." }),
 		),
@@ -1026,6 +1028,26 @@ function waitFailedText(waited: { code: string; message: string }): string {
 	return `${became} (${waited.code}: ${waited.message}).`;
 }
 
+/**
+ * How a plan names its model to the model that called the tool: what every subagent runs on, and, where the
+ * user picked one in the confirmation dialog, that they did and over which models of the script.
+ */
+function modelText(plan: PlanView): string {
+	const model = effectiveModel(plan) === "" ? "the one of the session" : effectiveModel(plan);
+	if (plan.modelOverride === undefined) return model;
+	const named = [...new Set(plan.models.map((entry) => entry.model))];
+	return `${model} for every subagent, as the user chose${named.length === 0 ? "" : ` over ${named.join(", ")}`}`;
+}
+
+/**
+ * How a plan names its thinking level to the model that called the tool: the level every subagent runs at
+ * when its definition names none, as the model in effect supports it, and, where the user picked one, that they did.
+ */
+function thinkingText(plan: PlanView): string {
+	const level = effectiveThinking(plan) === "" ? "the level pi gives the model" : effectiveThinking(plan);
+	return plan.thinkingOverride === undefined ? level : `${level} for every subagent, as the user chose`;
+}
+
 /** The text for a run that was just started and goes on in the background. */
 function startedText(run: StartedRun, lead: string): string {
 	const lines = [lead];
@@ -1033,7 +1055,7 @@ function startedText(run: StartedRun, lead: string): string {
 	if (plan !== undefined) {
 		lines.push(
 			`Plan: ${count("phase", plan.phases.length)} · ${count("ask", plan.asks)} · ${count("command", plan.commands)} · ${count("subagent", plan.agents)} · ${count("ask", plan.maxConcurrency)} at a time` +
-				` · model ${plan.model === "" ? "the one of the session" : plan.model} · MCP ${plan.mcp ? "on" : "off"}`,
+				` · model ${modelText(plan)} · thinking ${thinkingText(plan)} · MCP ${plan.mcp ? "on" : "off"}`,
 		);
 		lines.push(`Limits: ${budgetsText(plan.budgets)}`);
 		for (const warning of plan.warnings) lines.push(`Warning: ${warning}`);
