@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
+The confirmation dialog lets the user choose the model and the thinking level of every subagent before a run starts, and the
+tool rows of the transcript survive the results pi kept with an older version.
+
 ### Added
 
 - The confirmation dialog of a new run lets the user choose the model every subagent runs on. The `Model` fact of the
